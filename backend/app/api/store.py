@@ -1887,6 +1887,7 @@ class EvaluationStore:
         technique_runtime_persistence: TechniqueRuntimePersistence | None = None,
         experiment_attempt_persistence: ExperimentAttemptPersistence | None = None,
     ) -> None:
+        self._startup_ready = True
         run_persistence_was_injected = persistence is not None
         self.persistence = persistence or build_run_persistence()
         if technique_runtime_persistence is not None:
@@ -1911,6 +1912,7 @@ class EvaluationStore:
                 except Exception as exc:  # noqa: BLE001 - startup persistence fallback
                     if not _is_runtime_persistence_unavailable(exc):
                         raise
+                    self._startup_ready = False
                     log.warning(
                         "Technique package lifecycle persistence unavailable; "
                         "discovering source packages without persisted lifecycle state: %s",
@@ -1983,11 +1985,19 @@ class EvaluationStore:
         ] = {}
         self._restore_experiments_from_db()
 
+    def is_ready(self) -> bool:
+        if not self._startup_ready:
+            return False
+        if isinstance(self.persistence, PostgreSQLRunPersistence):
+            return self.persistence.is_ready()
+        return not os.environ.get("DATABASE_URL")
+
     def _restore_experiments_from_db(self) -> None:
         """Restore persisted experiments from PostgreSQL on startup."""
         try:
             loaded = self.persistence.load_all_experiments()
         except Exception as exc:  # noqa: BLE001
+            self._startup_ready = False
             log.warning("Could not restore experiments from DB: %s", exc)
             return
         if not loaded:
@@ -2130,18 +2140,10 @@ class EvaluationStore:
         generation: int,
         owner_id: str,
     ) -> bool:
-        try:
-            batches = self.experiment_attempt_persistence.list_retry_batches(
-                experiment_id,
-                statuses=("requested", "running"),
-            )
-        except Exception as exc:  # noqa: BLE001
-            log.warning(
-                "[%s] could not inspect retry ownership during restore: %s",
-                experiment_id,
-                exc,
-            )
-            return False
+        batches = self.experiment_attempt_persistence.list_retry_batches(
+            experiment_id,
+            statuses=("requested", "running"),
+        )
         return any(
             batch.retry_batch_id == owner_id
             and batch.execution_generation in {None, generation}

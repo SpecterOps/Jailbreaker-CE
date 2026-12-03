@@ -869,6 +869,16 @@ class PostgreSQLRunPersistence(RunPersistence):
             "postgresql://jailbreaker:jailbreaker@localhost:5432/jailbreaker",
         )
 
+    def is_ready(self) -> bool:
+        import psycopg
+
+        try:
+            with psycopg.connect(self._dsn, autocommit=True, connect_timeout=2) as conn:
+                conn.execute("SELECT 1")
+        except psycopg.Error:
+            return False
+        return True
+
     def save_technique_run(
         self,
         *,

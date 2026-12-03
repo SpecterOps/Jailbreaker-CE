@@ -65,7 +65,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed_url.query)
         log.info("GET %s", route)
         if route == "/health":
-            self._send_json({"status": "ok"})
+            if STORE.is_ready():
+                self._send_json({"status": "ok"})
+            else:
+                self._send_json({"status": "unavailable"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
         if route == "/api/techniques":
             self._send_json({"items": STORE.list_techniques()})
@@ -875,6 +878,10 @@ def _validated_retry_batch_request(payload: dict[str, object]) -> dict[str, obje
 
 
 def run() -> None:
+    if not STORE.is_ready():
+        raise RuntimeError(
+            "Backend startup failed because PostgreSQL is not ready. Check the database and startup logs."
+        )
     host, port = _api_bind_address()
     server = ThreadingHTTPServer((host, port), ApiHandler)
     log.info("Backend API listening on http://%s:%s", host, port)

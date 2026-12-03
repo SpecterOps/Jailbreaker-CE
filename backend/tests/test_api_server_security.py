@@ -2,6 +2,7 @@ import io
 import json
 import sys
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -140,6 +141,31 @@ def test_api_bind_can_be_overridden_for_containers(monkeypatch) -> None:
     monkeypatch.setenv("API_PORT", "18000")
 
     assert _api_bind_address() == ("0.0.0.0", 18000)
+
+
+@pytest.mark.parametrize(
+    ("ready", "status", "payload"),
+    [
+        (True, 200, {"status": "ok"}),
+        (False, 503, {"status": "unavailable"}),
+    ],
+)
+def test_health_reports_database_readiness(monkeypatch, ready, status, payload) -> None:
+    monkeypatch.setattr(server_module, "STORE", SimpleNamespace(is_ready=lambda: ready))
+
+    assert _get("/health") == (status, payload)
+
+
+def test_api_does_not_bind_when_startup_is_unready(monkeypatch) -> None:
+    monkeypatch.setattr(server_module, "STORE", SimpleNamespace(is_ready=lambda: False))
+
+    def unexpected_bind(*args):
+        pytest.fail("API bound before PostgreSQL was ready")
+
+    monkeypatch.setattr(server_module, "ThreadingHTTPServer", unexpected_bind)
+
+    with pytest.raises(RuntimeError, match="PostgreSQL is not ready"):
+        server_module.run()
 
 
 def test_post_rejects_malformed_json_body() -> None:

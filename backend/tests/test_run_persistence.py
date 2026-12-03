@@ -1,5 +1,6 @@
 import json
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -1619,6 +1620,47 @@ def test_store_uses_postgresql_attempt_repository_with_run_persistence_dsn(monke
     assert store.experiment_attempt_persistence is attempt_repository
 
 
+def test_store_readiness_tracks_postgresql_availability(monkeypatch) -> None:
+    class DatabaseUnavailable(Exception):
+        pass
+
+    dsn = "postgresql://database.test/jailbreaker"
+    available = True
+    queries = []
+
+    @contextmanager
+    def connect(received_dsn, *, autocommit, connect_timeout):
+        assert received_dsn == dsn
+        assert autocommit
+        assert connect_timeout == 2
+        if not available:
+            raise DatabaseUnavailable("database unavailable")
+        yield SimpleNamespace(execute=queries.append)
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=connect, Error=DatabaseUnavailable))
+    monkeypatch.setattr(PostgreSQLRunPersistence, "load_all_experiments", lambda self: [])
+    store = EvaluationStore(persistence=PostgreSQLRunPersistence(dsn))
+
+    assert store.is_ready()
+    available = False
+    assert not store.is_ready()
+    available = True
+    assert store.is_ready()
+    assert queries == ["SELECT 1", "SELECT 1"]
+
+
+def test_store_stays_unready_after_failed_experiment_restore(monkeypatch) -> None:
+    def unavailable(self):
+        raise OSError("database unavailable during restore")
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace())
+    monkeypatch.setattr(PostgreSQLRunPersistence, "load_all_experiments", unavailable)
+    monkeypatch.setattr(PostgreSQLRunPersistence, "is_ready", lambda self: True)
+    store = EvaluationStore(persistence=PostgreSQLRunPersistence("postgresql://database.test/jailbreaker"))
+
+    assert not store.is_ready()
+
+
 def _experiment_state(status: str) -> ExperimentState:
     return ExperimentState(
         experiment_id="exp-1",
@@ -1765,6 +1807,23 @@ def test_restore_preserves_terminal_experiment_status() -> None:
     restored = store.get_experiment("exp-9")
     assert restored is not None
     assert restored["status"] == "completed"
+    assert persistence.status_updates == []
+
+
+def test_restore_stops_if_retry_ownership_cannot_be_read(monkeypatch) -> None:
+    experiment = _persisted_experiment("running")
+    experiment.update(execution_generation=1, execution_owner_id="retry-batch-1")
+    persistence = RestoringPersistence([experiment])
+    attempts = InMemoryExperimentAttemptPersistence()
+
+    def unavailable(*args, **kwargs):
+        raise OSError("retry ownership unavailable")
+
+    monkeypatch.setattr(attempts, "list_retry_batches", unavailable)
+
+    with pytest.raises(OSError, match="retry ownership unavailable"):
+        EvaluationStore(persistence=persistence, experiment_attempt_persistence=attempts)
+
     assert persistence.status_updates == []
 
 

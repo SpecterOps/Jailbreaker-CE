@@ -64,6 +64,10 @@ postgresql://jailbreaker:jailbreaker@localhost:5432/jailbreaker
 
 Set `DATABASE_URL` to override it.
 
+The PostgreSQL-backed API requires a reachable database and successful
+experiment restoration before it starts serving requests. Once started,
+`GET /health` returns HTTP 503 while PostgreSQL is unavailable.
+
 ## Test
 
 ```bash
