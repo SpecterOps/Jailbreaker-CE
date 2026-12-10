@@ -2,11 +2,14 @@ site_name: Jailbreaker
 site_description: Local offline LLM safety evaluation harness
 theme:
   name: material
+exclude_docs: |
+  /engineering/handoffs/
 nav:
   - Home: index.md
   - Getting Started: getting-started.md
   - Configuration: configuration.md
   - Architecture: architecture.md
+  - Workflow Designer: workflow-designer.md
   - Authoring Complex Technique Architectures: technique-authoring.md
   - Security Model: security-model.md
   - Local Development: local-development.md

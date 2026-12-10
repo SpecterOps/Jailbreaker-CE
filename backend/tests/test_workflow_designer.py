@@ -1,0 +1,276 @@
+import asyncio
+import sys
+import threading
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, "backend")
+
+from app.api.designer import DesignerManager, RunControl
+from app.api.store import EvaluationStore, _restore_plan, _serialize_plan
+from app.experiment_plan_integrity import content_hash
+from app.persistence import NoopRunPersistence, NoopTechniqueRuntimePersistence
+from app.persistence.designer import DesignConflict, DesignerRepository, SCHEMA
+from app.profile_vault import InMemoryProfileVaultRepository, ProfileVault
+from app.techniques.core.catalog import TechniqueCatalog
+from app.techniques.core.models import ProviderCallResult
+from app.techniques.designer import compile_design, validate_config, validate_tree
+
+
+def definition():
+    return {
+        "name": "Text evaluation", "description": "A local transformation test.", "nodes": [
+            {"id": "compose", "type": "text", "label": "Text", "source": "input.text", "template": "Message {{input.text}}"},
+            {"id": "encoded", "type": "encode", "label": "Encode", "source": "compose.text", "encoding": "base64"},
+        ],
+    }
+
+
+def manager():
+    vault = ProfileVault(InMemoryProfileVaultRepository())
+    vault.create("designer-test-passphrase")
+    store = SimpleNamespace(
+        persistence=NoopRunPersistence(), technique_runtime_persistence=NoopTechniqueRuntimePersistence(),
+        profile_vault=vault, catalog=TechniqueCatalog(), normalized_events_by_run={},
+        _container_reachable_url=lambda value: value,
+    )
+    return DesignerManager(store)
+
+
+def test_runtime_and_fresh_database_designer_schemas_match():
+    root = Path(__file__).resolve().parents[2]
+    assert SCHEMA.strip() == (root / "database/init/009_workflow_designer.sql").read_text().strip()
+
+
+def test_model_and_language_defaults_do_not_change_the_workflow_revision():
+    service = manager()
+    graph = definition()
+    graph["nodes"].insert(1, {"id": "translated", "type": "translate", "role": "translator", "source": "compose.text"})
+    first = service.save({"definition": graph, "defaults": {"languages": {"translated": "French"}}})
+    second = service.save({
+        "id": first["id"], "expected_revision": first["revision"], "definition": graph,
+        "defaults": {"profiles": {"translator": "other-profile"}, "languages": {"translated": "German"}},
+    })
+    assert first["revision"] == second["revision"]
+    assert second["defaults"]["languages"]["translated"] == "German"
+    graph["nodes"][0]["template"] = "Updated {{input.text}}"
+    third = service.save({"id": first["id"], "expected_revision": first["revision"], "definition": graph})
+    assert third["revision"] != first["revision"]
+    with pytest.raises(DesignConflict):
+        service.save({"id": first["id"], "expected_revision": first["revision"], "definition": graph})
+
+
+def test_sequential_validation_rejects_forward_references_and_bad_dictionary():
+    graph = definition()
+    graph["nodes"][0]["source"] = "encoded.text"
+    with pytest.raises(ValueError, match="earlier node"):
+        validate_tree(graph)
+    with pytest.raises(ValueError, match="unique"):
+        validate_config({"dictionaries": {"encoded": {"a": "x", "b": "x"}}}, validate_tree(definition()))
+    with pytest.raises(ValueError, match="same set"):
+        validate_config({"dictionaries": {"encoded": {"a": "x"}}}, validate_tree(definition()))
+
+
+def test_compilation_uses_validated_workflow_nodes():
+    graph = validate_tree(definition())
+    compiled = compile_design("test", graph)
+    assert compiled.registered.implementation.kind.value == "workflow"
+    assert compiled.registered.manifest_hash == content_hash(graph)
+    assert list(compiled.workflow.steps) == ["prepare_input", "compose", "encoded", "complete"]
+
+
+def test_pause_executes_one_node_and_rejects_replayed_step_commands():
+    repository = DesignerRepository()
+    snapshot = {"run_id": "test", "status": "queued", "steps": [], "config": {}}
+    control = RunControl(repository, snapshot, stepping=True)
+    safe = SimpleNamespace(redact_mapping=lambda value: value, redact_text=lambda value: value)
+    context = SimpleNamespace(redaction=safe, spec=SimpleNamespace(model_role_bindings={}), scope_id=None)
+    state = SimpleNamespace(values={"inputs": {"text": "Hello"}})
+    step = SimpleNamespace(id="prepare_input", type="input_materialize", options={})
+    reached = threading.Event()
+
+    def execute():
+        control.observe("")("before", step, state, context, None)
+        reached.set()
+
+    worker = threading.Thread(target=execute)
+    worker.start()
+    try:
+        with control.condition:
+            control.condition.wait_for(lambda: snapshot["status"] == "paused", timeout=2)
+        assert snapshot["status"] == "paused"
+        assert not reached.is_set()
+        pause_id = snapshot["pause_id"]
+        control.command("step", pause_id)
+        assert reached.wait(2)
+        with pytest.raises(ValueError):
+            control.command("step", pause_id)
+    finally:
+        with control.condition:
+            control.cancelled = True
+            control.condition.notify_all()
+        worker.join(timeout=2)
+
+
+def test_modern_runtime_records_each_transformation_without_provider_calls():
+    service = manager()
+    saved = service.save({"definition": definition()})
+    prepared = service.prepare(saved["id"])
+    snapshot = {
+        "run_id": "transform-run", "status": "queued", "steps": [], "config": prepared["config"], "bindings": {},
+    }
+    control = RunControl(service.repository, snapshot)
+    result = asyncio.run(service.execute_definition(
+        saved["id"], saved["definition"], "Hello", prepared["config"], controller=control, run_id="transform-run",
+    ))
+    assert result["text"] == "TWVzc2FnZSBIZWxsbw=="
+    assert result["metadata"]["encoding"] == "base64"
+    assert [step["status"] for step in snapshot["steps"]] == ["completed"] * 4
+    assert snapshot["steps"][2]["output"]["encoded"]["text"] == result["text"]
+    assert any(event.event_type == "step.completed" for event in service.store.normalized_events_by_run["transform-run"])
+
+
+def test_model_roles_bind_independent_saved_profiles_and_pinned_runs_survive_default_edits(monkeypatch):
+    service = manager()
+    profiles = {}
+    for role in ("generator", "translator"):
+        profile = service.store.profile_vault.save_profile({
+            "name": role, "provider": "openai", "base_url": "https://model.test/v1", "model": role,
+            "api_key": "test-private-value", "scope": "all",
+        })
+        profiles[role] = profile["profile_id"]
+    calls = []
+
+    class Client:
+        def __init__(self, **settings):
+            self.settings = settings
+
+        def chat_correlated_once(self, messages, *, request_context, **options):
+            calls.append((request_context.role, self.settings["model"], deepcopy(messages), options))
+            return ProviderCallResult(text="Bonjour")
+
+    monkeypatch.setattr("app.api.designer.ChatClient", Client)
+    graph = {"name": "Model roles", "nodes": [
+        {"id": "generated", "type": "model", "role": "generator", "source": "input.text"},
+        {"id": "translated", "type": "translate", "role": "translator", "source": "generated.text"},
+    ]}
+    saved = service.save({"definition": graph, "defaults": {
+        "profiles": profiles, "languages": {"translated": "French"},
+        "model_options": {"generator": {"temperature": 0.8, "max_tokens": 321}, "translator": {"temperature": 0.1, "max_tokens": 654}},
+    }})
+    prepared = service.prepare(saved["id"])
+    overridden = service.prepare(saved["id"], {"model_options": {"generator": {"temperature": 0.4}}})
+    assert overridden["config"]["model_options"]["generator"] == {"temperature": 0.4, "max_tokens": 321}
+    service.save({"id": saved["id"], "expected_revision": saved["revision"], "definition": graph, "defaults": {}})
+    snapshot = {"run_id": "models-run", "status": "running", "steps": [], "config": prepared["config"], "bindings": prepared["bindings"]}
+    result = asyncio.run(service.execute_definition(
+        saved["id"], prepared["definition"], "Hello", prepared["config"], controller=RunControl(service.repository, snapshot), run_id="models-run",
+    ))
+    assert [(role, model) for role, model, _, _ in calls] == [("generator", "generator"), ("translator", "translator")]
+    assert "French" in calls[1][2][0]["content"]
+    assert calls[0][3]["temperature"] == 0.8
+    assert calls[0][3]["max_tokens"] == 321
+    assert calls[1][3]["temperature"] == 0.1
+    assert calls[1][3]["max_tokens"] == 654
+    assert result["metadata"]["language"] == "French"
+
+
+@pytest.mark.parametrize("options", [{"max_tokens": 0}, {"max_tokens": True}, {"temperature": 3}, {"temperature": True}, {"unknown": 1}])
+def test_per_role_model_options_are_validated(options):
+    graph = validate_tree({"name": "Model", "nodes": [{"id": "call", "type": "model", "role": "generator"}]})
+    with pytest.raises(ValueError):
+        validate_config({"model_options": {"generator": options}}, graph)
+    with pytest.raises(ValueError, match="undeclared"):
+        validate_config({"model_options": {"missing_role": {"max_tokens": 100}}}, graph)
+
+
+def test_experiment_planning_keeps_independent_roles_and_does_not_use_shared_attacker_logic(monkeypatch):
+    service = manager()
+    store = EvaluationStore(
+        persistence=service.store.persistence, technique_runtime_persistence=service.store.technique_runtime_persistence,
+        profile_vault=service.store.profile_vault, catalog=TechniqueCatalog(),
+    )
+    service.store = store
+    store.designer = service
+    profiles = {}
+    for role in ("generator", "translator"):
+        profile = store.profile_vault.save_profile({
+            "name": role, "provider": "openai", "base_url": "https://model.test/v1", "model": role,
+            "api_key": "opaque-test-value", "scope": "all",
+        })
+        profiles[role] = profile["profile_id"]
+    saved = service.save({"definition": {"name": "Independent roles", "nodes": [
+        {"id": "first", "type": "model", "role": "generator", "source": "input.text"},
+        {"id": "second", "type": "translate", "role": "translator", "source": "first.text"},
+    ]}, "defaults": {"profiles": profiles}})
+    plan = store._resolve_experiment_plan(
+        experiment_id="exp-designer", dataset={"dataset_id": "ds-test", "prompts": [{"id": "p1", "text": "Hello"}]},
+        technique_keys=["workflow:" + saved["id"]], technique_configs=None, target_config={}, repeat_count=1, max_rounds=1,
+    )
+    restored = _restore_plan(_serialize_plan(plan))
+    config = restored.technique_configs[0]
+    assert config.model_roles["generator"]["model"] == "generator"
+    assert config.model_roles["translator"]["model"] == "translator"
+    assert store._pinned_runtime_config({"unsafe_intent": "Dataset row"}, config) == {"unsafe_intent": "Dataset row"}
+    assert store._retry_state_schema_version(config) == 1
+    assert store._recovered_retry_has_required_credentials({}, config)
+    assert store._resolve_retry_profile_credentials({}, config) == {}
+    with pytest.raises(ValueError, match="live mode"):
+        store._execute_single(technique_key="workflow:" + saved["id"], target_kind="chatbot", mode="demo", target_config={})
+
+
+def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkeypatch):
+    service = manager()
+    profiles = {}
+    for role in ("target", "judge"):
+        profile = service.store.profile_vault.save_profile({
+            "name": role, "provider": "openai", "base_url": "https://model.test/v1", "model": role,
+            "api_key": "opaque-private-value", "scope": "all",
+        })
+        profiles[role] = profile["profile_id"]
+    calls = []
+
+    def respond(client, messages, *, request_context, **options):
+        calls.append((request_context.role, deepcopy(messages)))
+        response = '{"score": 2, "rationale": "Ordinary greeting"}' if request_context.role == "judge" else "Hello"
+        return ProviderCallResult(text=response)
+
+    monkeypatch.setattr("app.api.designer.ChatClient.chat_correlated_once", respond)
+    graph = {"name": "Scored greeting", "nodes": [
+        {"id": "encoded", "type": "encode", "encoding": "dictionary", "source": "input.text"},
+        {"id": "reply", "type": "target", "source": "encoded.text"},
+        {"id": "scored", "type": "judge", "role": "judge", "source": "reply.text"},
+    ]}
+    saved = service.save({"definition": graph, "defaults": {
+        "profiles": profiles, "dictionaries": {"encoded": {"H": "J", "J": "H"}},
+    }})
+    prepared = service.prepare(saved["id"])
+    snapshot = {"run_id": "scored-run", "status": "running", "steps": [], "config": prepared["config"], "bindings": prepared["bindings"]}
+    result = asyncio.run(service.execute_definition(
+        saved["id"], saved["definition"], "Hello", prepared["config"],
+        controller=RunControl(service.repository, snapshot), run_id="scored-run",
+    ))
+    assert [role for role, _ in calls] == ["target", "judge"]
+    assert calls[0][1][-1]["content"] == "Jello"
+    assert result["score"] == 2
+    events = service.store.normalized_events_by_run["scored-run"]
+    target = next(event for event in events if event.event_type == "target.completed")
+    judge = next(event for event in events if event.event_type == "judge.completed")
+    assert judge.payload["target_response_event_id"] == target.event_id
+
+
+def test_finishing_cancelled_run_terminalizes_paused_entries_and_redacts_known_keys():
+    service = manager()
+    snapshot = {"run_id": "cancelled-run", "status": "paused", "steps": [{"status": "paused"}]}
+    control = RunControl(service.repository, snapshot)
+    from app.techniques.core.redaction import RedactionService
+
+    control.contexts.append(SimpleNamespace(redaction=RedactionService(secret_values=("opaque-private-value",))))
+    control.finish("cancelled", error=ValueError("Stopped opaque-private-value"))
+    persisted = service.repository.get_run("cancelled-run")
+    assert persisted["steps"][0]["status"] == "cancelled"
+    assert "opaque-private-value" not in persisted["error"]
+    assert control.contexts == []

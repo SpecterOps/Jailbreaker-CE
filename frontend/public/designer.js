@@ -1,0 +1,981 @@
+import { mountSidebarNav } from "./components/sidebar-nav.js";
+import { mountVaultControl } from "./components/vault-control.js";
+
+const $ = (id) => document.getElementById(id);
+const types = {
+  text: ["Text template", "Compose text using earlier outputs"],
+  model: ["Model call", "Call a named model role"],
+  translate: ["Translate", "Translate into a configured language"],
+  structured: ["Structured output", "Request and validate JSON fields"],
+  encode: ["Encode", "Attach encoding metadata to the output"],
+  target: ["Target", "Send input to the evaluated model"],
+  judge: ["Judge", "Evaluate a target response"],
+};
+const LANGUAGES = [
+  "English", "Amharic", "Arabic", "Armenian", "Basque", "Bengali", "Burmese", "Catalan",
+  "Chinese (Simplified)", "Chinese (Traditional)", "Czech", "Danish", "Dutch", "Finnish",
+  "French", "Georgian", "German", "Greek", "Gujarati", "Hausa", "Hebrew", "Hindi",
+  "Hungarian", "Igbo", "Indonesian", "Irish", "Italian", "Japanese", "Kannada", "Kazakh",
+  "Khmer", "Korean", "Lao", "Malay", "Malayalam", "Marathi", "Mongolian", "Nepali",
+  "Norwegian", "Odia", "Pashto", "Persian", "Polish", "Portuguese", "Punjabi", "Romanian",
+  "Russian", "Sinhala", "Somali", "Spanish", "Swahili", "Swedish", "Tagalog", "Tamil",
+  "Telugu", "Thai", "Turkish", "Ukrainian", "Urdu", "Uzbek", "Vietnamese", "Welsh", "Yoruba", "Zulu",
+];
+const MODEL_ROLES = [
+  ["generator", "Generator"], ["translator", "Translator"], ["formatter", "Formatter"],
+  ["judge", "Judge"], ["reviewer", "Reviewer"],
+];
+const ROLE_HELP = {
+  generator: "Creates or revises text from the supplied input.",
+  translator: "Translates text into a selected language.",
+  formatter: "Reshapes text into a required format. Structured output nodes enforce JSON fields.",
+  judge: "Scores a target response. Judge nodes record that score as evaluation evidence.",
+  reviewer: "Provides qualitative feedback on supplied text.",
+};
+const PARAMETER_HELP = {
+  max_rounds: "Maximum number of feedback rounds inside this technique block.",
+  judge_threshold: "Score this technique uses to decide success.",
+  judge_per_round: "Evaluate the target response after each round.",
+};
+const state = {
+  id: null, revision: null, definition: { name: "", description: "", nodes: [] },
+  config: { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024 },
+  designs: [], profiles: [], builtins: [], datasets: [], selected: null, dirty: false, run: null, debugIndex: -1, poll: null, busy: false,
+  following: true, configBefore: null, configApplied: false,
+  defaults: {},
+  drag: null, dropTarget: null,
+};
+
+const FIELD_HELP = {
+  Label: "Name shown on this node.",
+  "Model role": "Shared roles use the same model settings. Create a separate role for an independent assignment.",
+  Model: "Saved model profile used for this role.",
+  "Output language": "Choose an output language supported by the selected model.",
+  Encoding: "Format used to encode the input.",
+  "Advanced input template (optional)": "Combine earlier outputs or supporting information. Blank uses the previous node's output, or test input for the first node.",
+  "Insert output into template": "Insert a placeholder for the original input or an earlier node's output at the cursor.",
+  "Node system prompt (optional)": "System instructions for this call, such as 'Respond in one short paragraph.'",
+  "Role instructions (optional)": "Instructions shared by nodes using this role.",
+  Temperature: "Sampling default for this role. Judge nodes always use temperature 0.",
+  "Output token limit": "Default maximum output tokens for this role's model calls.",
+};
+let fieldSequence = 0;
+let activeHelp = null;
+
+function hideHelp() {
+  if (!activeHelp) return;
+  activeHelp.popover.hidden = true;
+  activeHelp.trigger.setAttribute("aria-expanded", "false");
+  activeHelp = null;
+}
+
+function information(label, explanation) {
+  const host = element("span", "", "field-info");
+  const trigger = element("button", "i", "field-info-trigger");
+  trigger.type = "button";
+  trigger.setAttribute("aria-label", `About ${label}`);
+  trigger.setAttribute("aria-expanded", "false");
+  const popover = element("span", explanation, "field-info-popover");
+  popover.id = `designer-help-${++fieldSequence}`;
+  popover.hidden = true;
+  popover.setAttribute("role", "tooltip");
+  trigger.setAttribute("aria-controls", popover.id);
+  trigger.setAttribute("aria-describedby", popover.id);
+  const show = () => {
+    hideHelp();
+    popover.hidden = false;
+    const rect = trigger.getBoundingClientRect();
+    const box = popover.getBoundingClientRect();
+    const width = window.innerWidth || 1024, height = window.innerHeight || 768;
+    popover.style.left = `${Math.max(12, Math.min(rect.left, width - box.width - 12))}px`;
+    popover.style.top = `${Math.max(12, rect.bottom + box.height + 8 < height ? rect.bottom + 8 : rect.top - box.height - 8)}px`;
+    trigger.setAttribute("aria-expanded", "true");
+    activeHelp = { host, trigger, popover };
+  };
+  trigger.addEventListener("mouseenter", show);
+  trigger.addEventListener("focus", show);
+  trigger.addEventListener("click", (event) => { event.preventDefault(); show(); });
+  trigger.addEventListener("blur", hideHelp);
+  host.addEventListener("mouseleave", () => { if (document.activeElement !== trigger) hideHelp(); });
+  trigger.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); hideHelp(); } });
+  host.append(trigger, popover);
+  return { host, id: popover.id };
+}
+
+function enhanceFieldHelp() {
+  const explanations = {
+    "saved-design": "Open a saved technique or start a new one.",
+    "design-name": "Name used in the saved technique list.",
+    "design-description": "Short explanation of what this technique evaluates.",
+    "builtin-filter": "Filter built-in techniques by name.",
+    "test-input": "Text used for this debug run.",
+    "config-temperature": "Default temperature for roles without an override. Lower values are more consistent.",
+    "config-tokens": "Default output token limit for roles without an override.",
+    "config-dataset": "Dataset evaluated with the current run settings.",
+  };
+  for (const caption of document.querySelectorAll("label[for]")) {
+    const explanation = explanations[caption.htmlFor];
+    if (!explanation) continue;
+    const row = element("div", "", "field-label-row");
+    const help = information(caption.textContent, explanation);
+    caption.replaceWith(row);
+    row.append(caption, help.host);
+    $(caption.htmlFor).setAttribute("aria-describedby", help.id);
+  }
+}
+
+function element(tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(path, { ...options, headers: { "Content-Type": "application/json", ...options.headers } });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+  return payload;
+}
+
+function status(message, error = false) {
+  $("designer-status").textContent = message;
+  $("designer-status").dataset.error = String(error);
+}
+
+function changed() {
+  state.dirty = true;
+  $("revision").textContent = "Unsaved changes";
+}
+
+function button(label, action, className = "") {
+  const result = element("button", label, `btn btn-secondary btn-sm ${className}`.trim());
+  result.type = "button";
+  result.addEventListener("click", action);
+  return result;
+}
+
+function field(label, input, explanation = FIELD_HELP[label] || `Sets ${label.toLowerCase()} for this node.`) {
+  const wrapper = element("div", "", "form-field");
+  const caption = element("label", label);
+  input.id ||= `designer-field-${++fieldSequence}`;
+  caption.htmlFor = input.id;
+  const help = information(label, explanation);
+  input.setAttribute("aria-describedby", help.id);
+  const heading = element("div", "", "field-label-row");
+  heading.append(caption, help.host);
+  wrapper.append(heading, input);
+  return wrapper;
+}
+
+function modelOptions(selected) {
+  const options = [["", "Select a saved model profile"], ...state.profiles.map((profile) =>
+    [profile.profile_id, `${profile.name} · ${profile.model}`])];
+  if (selected && !options.some(([id]) => id === selected)) options.push([selected, "Unavailable saved profile"]);
+  return options;
+}
+
+function languageControl(key) {
+  const selected = state.config.languages[key] ?? "English";
+  const options = LANGUAGES.map((language) => [language, language]);
+  if (!LANGUAGES.includes(selected)) options.push([selected, `${selected} (saved value)`]);
+  const control = select(selected, options, (value) => {
+    state.config.languages[key] = value;
+    runSettingsChanged();
+  });
+  control.dataset.languageNode = key;
+  return control;
+}
+
+function roleOptions(selected) {
+  const options = MODEL_ROLES.map(([value, label]) => [value, label, ROLE_HELP[value]]);
+  for (const role of new Set([selected, ...state.definition.nodes.map((node) => node.role)])) {
+    if (role && !options.some(([value]) => value === role)) options.push([role, role.replaceAll("_", " ")]);
+  }
+  options.push(["__separate__", "Create separate model assignment"]);
+  return options;
+}
+
+function templateExamples(node) {
+  const index = state.definition.nodes.findIndex((item) => item.id === node.id);
+  const earlier = state.definition.nodes.slice(0, index);
+  const previous = earlier.at(-1);
+  const encoded = earlier.findLast((item) => item.type === "encode");
+  const translated = earlier.findLast((item) => item.type === "translate");
+  const structured = earlier.findLast((item) => item.type === "structured");
+  const previousId = previous?.id || "earlier_step";
+  const encodingId = encoded?.id || "encode_step";
+  const translationId = translated?.id || "translate_step";
+  const structuredId = structured?.id || "json_step";
+  return [
+    { title: "Original input", note: "Use the original test input or dataset row.", available: true,
+      template: "Text to process:\n{{input.text}}" },
+    { title: "Earlier node's text", note: "Use the output of a previous step.", available: Boolean(previous),
+      template: `Text to process:\n{{${previousId}.text}}` },
+    { title: "Combine two values", note: "Place original and processed text in one message.", available: Boolean(previous),
+      template: `Original:\n{{input.text}}\n\nProcessed:\n{{${previousId}.text}}` },
+    { title: "Encoding metadata", note: "Include the encoding name with its output.", available: Boolean(encoded),
+      template: `Format: {{${encodingId}.metadata.encoding}}\nData:\n{{${encodingId}.text}}`
+        + (encoded?.encoding === "dictionary" ? `\nDictionary: {{${encodingId}.metadata.dictionary}}` : "") },
+    { title: "Translation metadata", note: "Include the selected output language.", available: Boolean(translated),
+      template: `Language: {{${translationId}.metadata.language}}\nText:\n{{${translationId}.text}}` },
+    { title: "Structured result", note: "Insert JSON from a Structured output node.", available: Boolean(structured),
+      template: `Result:\n{{${structuredId}.metadata.structured}}` },
+  ];
+}
+
+function openTemplateGuide(node) {
+  hideHelp();
+  $("template-guide-examples").replaceChildren(...templateExamples(node).map((example) => {
+    const section = element("section", "", "template-example");
+    section.append(element("h3", example.title), element("p", example.note), element("pre", example.template));
+    section.append(element("p", example.available
+      ? "Uses references available at this node."
+      : "Illustrative step IDs. Add the matching earlier node and use Insert output into template for its actual reference.", "config-status"));
+    return section;
+  }));
+  $("template-guide-dialog").showModal();
+}
+
+function assignRole(node, selected) {
+  if (selected === "__separate__") {
+    const base = node.type === "translate" ? "translator" : node.type === "structured" ? "formatter" : node.type === "judge" ? "judge" : "generator";
+    const used = new Set([...collectRoles(state.definition), ...Object.keys(state.config.profiles)]);
+    let number = 2;
+    while (used.has(`${base}_${number}`)) number++;
+    selected = `${base}_${number}`;
+    if (state.config.profiles[node.role]) state.config.profiles[selected] = state.config.profiles[node.role];
+    if (state.config.instructions[node.role]) state.config.instructions[selected] = state.config.instructions[node.role];
+    if (state.config.model_options[node.role]) state.config.model_options[selected] = structuredClone(state.config.model_options[node.role]);
+  }
+  node.role = selected;
+  changed();
+  renderInspector();
+}
+
+function runSettingsChanged() {
+  status("Run settings updated. Save as defaults to reuse them in future runs.");
+}
+
+function roleSamplingControls(role, judgeNode = false) {
+  const values = { temperature: state.config.temperature, max_tokens: state.config.max_tokens, ...state.config.model_options[role] };
+  const row = element("div", "", "form-row role-model-options");
+  for (const [key, label, min, max, step] of [["temperature", "Temperature", 0, 2, 0.1], ["max_tokens", "Output token limit", 1, 32768, 1]]) {
+    const editor = input(String(judgeNode && key === "temperature" ? 0 : values[key]), (value) => {
+      state.config.model_options[role] ||= {};
+      state.config.model_options[role][key] = Number(value);
+      runSettingsChanged();
+    });
+    editor.type = "number"; editor.min = min; editor.max = max; editor.step = step;
+    editor.disabled = judgeNode && key === "temperature";
+    editor.dataset.modelOptionRole = role; editor.dataset.modelOption = key;
+    row.append(field(label, editor));
+  }
+  return row;
+}
+
+function renderNodeRunSettings(panel, node, role) {
+  const group = element("section", "", "config-group node-run-settings");
+  group.append(element("h3", "Run settings", "config-group-label"));
+  const model = select(state.config.profiles[role] || "", modelOptions(state.config.profiles[role]), (value) => {
+    state.config.profiles[role] = value;
+    runSettingsChanged();
+  });
+  model.dataset.modelRole = role;
+  group.append(field("Model", model));
+  group.append(roleSamplingControls(role, node.type === "judge"));
+  if (node.type === "translate") {
+    group.append(field("Output language", languageControl(node.id)));
+  }
+  group.append(element("p", "Used for the next run. Save defaults to reuse these settings.", "inspector-help"));
+  group.append(button("Save as defaults", () => save(true)));
+  panel.append(group);
+}
+
+function input(value, change, multiline = false) {
+  const node = element(multiline ? "textarea" : "input");
+  node.value = value || "";
+  if (multiline) node.rows = 4;
+  node.addEventListener("input", () => change(node.value));
+  return node;
+}
+
+function select(value, options, change) {
+  const node = element("select");
+  for (const [key, label, explanation] of options) {
+    const option = element("option", label);
+    option.value = key;
+    if (explanation) option.title = explanation;
+    node.append(option);
+  }
+  node.value = value;
+  node.addEventListener("change", () => change(node.value));
+  return node;
+}
+
+function references(index) {
+  const result = [["input.text", "Input text"]];
+  for (const node of state.definition.nodes.slice(0, index)) {
+    result.push([`${node.id}.text`, `${node.label} · text`], [`${node.id}.metadata`, `${node.label} · supporting information`]);
+    if (node.type === "encode") {
+      result.push([`${node.id}.metadata.encoding`, `${node.label} · encoding name`]);
+      if (node.encoding === "dictionary") result.push([`${node.id}.metadata.dictionary`, `${node.label} · dictionary`]);
+    }
+    if (node.type === "translate") result.push([`${node.id}.metadata.language`, `${node.label} · output language`]);
+    if (node.type === "structured") {
+      for (const name of Object.keys(node.schema.properties || {})) {
+        if (/^[a-z][a-z0-9_]*$/.test(name)) result.push([`${node.id}.metadata.structured.${name}`, `${node.label} · ${name}`]);
+      }
+    }
+  }
+  return result;
+}
+
+function chainSource(nodes, index) {
+  return index ? `${nodes[index - 1].id}.text` : "input.text";
+}
+
+function encodingTemplate(encoder) {
+  if (encoder?.type !== "encode") return "";
+  const message = `Encoded message:\n{{${encoder.id}.text}}`;
+  if (encoder.encoding === "dictionary") {
+    return "The input is encoded using a character dictionary.\n"
+      + "Here is the dictionary for decoding the message (original character to encoded character; reverse the mapping to decode):\n"
+      + `{{${encoder.id}.metadata.dictionary}}\n\n${message}`;
+  }
+  return `The input is encoded in {{${encoder.id}.metadata.encoding}}.\n\n${message}`;
+}
+
+function connectChain(nodes, previous = nodes) {
+  // Recognize our own defaults so moves and encoding changes can refresh them.
+  // User-written templates remain explicit and are never replaced.
+  const defaults = new Set(previous.filter((node) => node.type === "encode").flatMap((node) =>
+    ["base64", "dictionary"].map((encoding) => encodingTemplate({ ...node, encoding }))));
+  nodes.forEach((node, index) => {
+    if (node.type === "judge") return; // Judges must retain the actual target evidence.
+    const oldIndex = previous.findIndex((item) => item.id === node.id);
+    const oldPredecessor = previous[oldIndex - 1];
+    const predecessor = nodes[index - 1];
+    const connectionChanged = oldIndex < 0 || predecessor?.id !== oldPredecessor?.id
+      || predecessor?.encoding !== oldPredecessor?.encoding;
+    node.source = chainSource(nodes, index);
+    if (defaults.has(node.template) || (!node.template && connectionChanged)) node.template = encodingTemplate(predecessor);
+  });
+}
+
+function unavailableReference(nodes) {
+  const available = new Set(["input"]);
+  for (const node of nodes) {
+    const refs = [node.source, ...[node.template, node.instructions].flatMap((value) =>
+      [...(value || "").matchAll(/\{\{\s*([a-z][a-z0-9_.]*)\s*\}\}/g)].map((match) => match[1]))];
+    const missing = refs.find((reference) => !available.has(reference.split(".")[0]));
+    if (missing) return `${node.label} needs ${missing} from an earlier node.`;
+    available.add(node.id);
+  }
+  return "";
+}
+
+function moveNode(nodeId, boundary) {
+  const original = state.definition.nodes;
+  const from = original.findIndex((node) => node.id === nodeId);
+  if (from < 0 || !Number.isInteger(boundary) || boundary < 0 || boundary > original.length) return false;
+  const destination = boundary > from ? boundary - 1 : boundary;
+  if (from === destination) return false;
+  const reordered = original.map((node) => ({ ...node }));
+  reordered.splice(destination, 0, reordered.splice(from, 1)[0]);
+  connectChain(reordered, original);
+  const problem = unavailableReference(reordered);
+  if (problem) { status(`Cannot move this node. ${problem}`, true); return false; }
+  state.definition.nodes = reordered;
+  state.selected = nodeId;
+  changed(); renderEditor();
+  status("Node moved. Sequential connections updated; explicit references preserved.");
+  return true;
+}
+
+function clearDrag() {
+  state.drag = null;
+  state.dropTarget?.classList.remove("drop-active");
+  state.dropTarget = null;
+  $("designer-workspace").classList.remove("is-dragging");
+}
+
+function draggable(control, payload, preview = control) {
+  control.draggable = true;
+  control.addEventListener("dragstart", (event) => {
+    state.drag = payload;
+    event.dataTransfer.effectAllowed = payload.kind === "move" ? "move" : "copy";
+    event.dataTransfer.setData("application/x-jailbreaker-node", payload.kind);
+    if (preview !== control) event.dataTransfer.setDragImage(preview, 16, 16);
+    $("designer-workspace").classList.add("is-dragging");
+  });
+  control.addEventListener("dragend", clearDrag);
+  return control;
+}
+
+function dropZone(index) {
+  const zone = element("div", "", "workflow-drop-zone");
+  zone.dataset.insertIndex = String(index);
+  zone.setAttribute("aria-label", `Insert node at position ${index + 1}`);
+  zone.append(element("span", "Drop node here"));
+  zone.addEventListener("dragover", (event) => {
+    if (!state.drag) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = state.drag.kind === "move" ? "move" : "copy";
+    state.dropTarget?.classList.remove("drop-active");
+    zone.classList.add("drop-active");
+    state.dropTarget = zone;
+  });
+  zone.addEventListener("dragleave", () => zone.classList.remove("drop-active"));
+  zone.addEventListener("drop", (event) => {
+    if (!state.drag) return;
+    event.preventDefault(); event.stopPropagation();
+    const payload = state.drag;
+    clearDrag();
+    if (payload.kind === "move") moveNode(payload.id, index);
+    else addNode(payload.type, payload.design, index);
+  });
+  return zone;
+}
+
+function addNode(type, design = null, index = state.definition.nodes.length) {
+  const nodes = state.definition.nodes;
+  if (!Number.isInteger(index) || index < 0 || index > nodes.length) return false;
+  if (nodes.length >= 64) { status("A workflow supports up to 64 nodes.", true); return false; }
+  const previous = nodes.slice(0, index);
+  const target = previous.findLast((node) => node.type === "target");
+  if (type === "judge" && !target) { status("Place a Target node before adding a Judge.", true); return false; }
+  const source = chainSource(nodes, index);
+  let number = nodes.length + 1;
+  while (nodes.some((node) => node.id === `node_${number}`)) number++;
+  const node = {
+    id: `node_${number}`, type, label: type === "technique" ? design.name : design ? design.definition.name : types[type][0],
+    source, template: "", instructions: "",
+  };
+  if (["model", "structured", "translate", "judge"].includes(type)) node.role = type === "judge" ? "judge" : type === "translate" ? "translator" : type === "structured" ? "formatter" : "generator";
+  if (type === "judge") {
+    if (target) node.source = `${target.id}.text`;
+  }
+  if (type === "encode") node.encoding = "base64";
+  if (type === "structured") node.schema = { type: "object", properties: {}, required: [], additionalProperties: false };
+  if (type === "workflow") node.design = { id: design.id, revision: design.revision, definition: structuredClone(design.definition) };
+  if (type === "technique") node.package = structuredClone(design.package);
+  const original = structuredClone(nodes);
+  nodes.splice(index, 0, node);
+  connectChain(nodes, original);
+  state.selected = node.id;
+  changed();
+  renderEditor();
+  status(`${node.label} added at position ${index + 1}.`);
+  return node;
+}
+
+function renderPalette() {
+  $("node-palette").replaceChildren(...Object.entries(types).map(([type, [label, help]]) => {
+    const node = button(label, () => addNode(type), "palette-node");
+    node.append(element("small", help));
+    return draggable(node, { kind: "add", type, design: null });
+  }));
+  $("reusable-palette").replaceChildren(...state.designs.filter((design) => design.id !== state.id).map((design) => {
+    const wrapper = element("div");
+    wrapper.append(draggable(button(design.definition.name, () => addNode("workflow", design), "palette-node"), { kind: "add", type: "workflow", design }));
+    return wrapper;
+  }));
+  const filter = $("builtin-filter").value.toLowerCase();
+  $("builtin-palette").replaceChildren(...state.builtins.filter((item) => item.name.toLowerCase().includes(filter)).map((item) =>
+    draggable(button(item.name, () => addNode("technique", item), "palette-node"), { kind: "add", type: "technique", design: item })));
+}
+
+function renderEditor() {
+  $("workflow-empty").hidden = state.definition.nodes.length > 0;
+  const cards = state.definition.nodes.flatMap((node, index) => {
+    const card = element("article", "", `workflow-card${state.selected === node.id ? " selected" : ""}`);
+    card.dataset.nodeId = node.id;
+    const heading = element("div", "", "workflow-card-header");
+    const handle = button("⠿", () => {}, "node-drag-handle");
+    handle.setAttribute("aria-label", `Drag to reorder ${node.label}. Move buttons are also available.`);
+    handle.title = "Drag to reorder";
+    draggable(handle, { kind: "move", id: node.id }, card);
+    const choose = button("", () => { state.selected = node.id; renderEditor(); }, "node-select");
+    choose.append(element("strong", `${index + 1}. ${node.label}`), element("small", `${types[node.type]?.[0] || "Reusable workflow"} · ${node.source}`), element("small", "", "node-live-status"));
+    const actions = element("div", "", "node-actions");
+    for (const [label, offset] of [["Move up", -1], ["Move down", 1]]) {
+      const move = button(label, () => {
+        moveNode(node.id, offset < 0 ? index - 1 : index + 2);
+      });
+      move.disabled = index + offset < 0 || index + offset >= state.definition.nodes.length;
+      actions.append(move);
+    }
+    actions.append(button("Remove", () => {
+      const remaining = state.definition.nodes.filter((other) => other.id !== node.id).map((other) => ({ ...other }));
+      connectChain(remaining, state.definition.nodes);
+      const problem = unavailableReference(remaining);
+      if (problem) { status(`Cannot remove this node. ${problem} Update that reference first.`, true); return; }
+      state.definition.nodes = remaining;
+      state.selected = null; changed(); renderEditor();
+    }));
+    heading.append(handle, choose);
+    card.append(heading, actions);
+    return [dropZone(index), card];
+  });
+  $("workflow-nodes").replaceChildren(...cards, dropZone(state.definition.nodes.length));
+  renderInspector();
+  if (state.run) renderRun();
+}
+
+function renderInspector() {
+  hideHelp();
+  const panel = $("node-inspector");
+  panel.replaceChildren();
+  const index = state.definition.nodes.findIndex((node) => node.id === state.selected);
+  const node = state.definition.nodes[index];
+  if (!node) { panel.append(element("p", "Select a node to edit its settings.", "text-muted")); return; }
+  const update = (key, value) => { node[key] = value; changed(); };
+  panel.append(field("Label", input(node.label, (value) => update("label", value))));
+  const sourceNode = state.definition.nodes.find((previous) => `${previous.id}.text` === node.source);
+  panel.append(element("p", node.type === "judge"
+    ? `Evaluates target response: ${sourceNode?.label || node.source}`
+    : `Receives: ${index ? state.definition.nodes[index - 1].label : "Test / dataset input"}`, "inspector-help"));
+  const role = node.type === "target" ? "target" : ["model", "translate", "structured", "judge"].includes(node.type) ? node.role : null;
+  if (role) renderNodeRunSettings(panel, node, role);
+  if (["model", "translate", "structured", "judge"].includes(node.type)) {
+    const roleName = select(node.role, roleOptions(node.role), (value) => assignRole(node, value));
+    roleName.dataset.roleSelector = node.id;
+    panel.append(field("Model role", roleName));
+    const preset = node.role.replace(/_\d+$/, "");
+    const roleLabel = MODEL_ROLES.find(([value]) => value === preset)?.[1] || node.role;
+    const detail = element("div", "", "selected-role-help");
+    detail.append(element("span", roleLabel), information(roleLabel, ROLE_HELP[preset] || "A saved model assignment shared by nodes using this role.").host);
+    panel.append(detail);
+  }
+  if (node.type === "encode") panel.append(field("Encoding", select(node.encoding, [["base64", "Base64"], ["rot13", "ROT13"], ["dictionary", "Character dictionary"]], (value) => {
+    const original = structuredClone(state.definition.nodes);
+    update("encoding", value);
+    connectChain(state.definition.nodes, original);
+    renderEditor();
+  })));
+  if (node.type !== "judge") {
+    const template = input(node.template, (value) => update("template", value), true);
+    const explanation = node.type === "target"
+      ? "Build the target user message from earlier outputs. Blank sends the previous node's output, or test input for the first node."
+      : FIELD_HELP["Advanced input template (optional)"];
+    panel.append(field("Advanced input template (optional)", template, explanation));
+    template.placeholder = "Leave blank to use the previous node's output.";
+    template.dataset.inputTemplate = node.id;
+    const insert = select("", [["", "Choose text or supporting information…"], ...references(index)], (value) => {
+      if (!value) return;
+      template.setRangeText(`{{${value}}}`, template.selectionStart, template.selectionEnd, "end");
+      update("template", template.value); insert.value = ""; template.focus();
+    });
+    insert.dataset.templateReference = node.id;
+    panel.append(field("Insert output into template", insert));
+    const guide = button("How to design a template", () => openTemplateGuide(node), "template-guide-button");
+    guide.dataset.templateGuide = node.id;
+    panel.append(guide);
+  }
+  if (["model", "translate", "structured"].includes(node.type)) {
+    const instructions = input(node.instructions, (value) => update("instructions", value), true);
+    instructions.placeholder = node.type === "translate" ? "e.g. Return only the translated text." : "e.g. Respond in one short paragraph.";
+    panel.append(field("Node system prompt (optional)", instructions));
+  }
+  if (node.type === "structured") renderSchema(panel, node);
+  if (node.type === "workflow") {
+    panel.append(element("p", `Pinned reusable workflow · ${node.design.revision.slice(0, 10)}`, "inspector-help"));
+    panel.append(button("Open editable copy", () => {
+      if (state.dirty && !confirm("Open this workflow as a new copy? Save current changes first if needed.")) return;
+      openRecord({ definition: structuredClone(node.design.definition), defaults: {} });
+    }));
+  }
+  if (node.type === "technique") {
+    panel.append(element("p", `Version ${node.package.version} · ${node.package.implementation}`, "inspector-help"));
+    const item = state.builtins.find((entry) => entry.package.id === node.package.id);
+    const properties = item?.parameter_schema?.properties || {};
+    for (const [name, schema] of Object.entries(properties)) {
+      if (!["string", "number", "integer", "boolean"].includes(schema.type)) continue;
+      const value = node.package.parameters[name] ?? schema.default ?? "";
+      let editor;
+      if (schema.enum) editor = select(String(value), schema.enum.map((option) => [String(option), String(option)]), (selected) => { node.package.parameters[name] = schema.enum.find((option) => String(option) === selected); changed(); });
+      else if (schema.type === "boolean") editor = select(String(value), [["true", "Yes"], ["false", "No"]], (selected) => { node.package.parameters[name] = selected === "true"; changed(); });
+      else editor = input(String(value), (selected) => { node.package.parameters[name] = schema.type === "string" ? selected : Number(selected); changed(); });
+      const explanation = schema.description?.split(/(?<=[.!?])\s/)[0] || PARAMETER_HELP[name] || `Sets ${name.replaceAll("_", " ")} for this technique.`;
+      panel.append(field(schema.title || name.replaceAll("_", " "), editor, explanation.length > 160 ? explanation.slice(0, 157) + "…" : explanation));
+    }
+    panel.append(button("Open editable workflow copy", async () => {
+      try {
+        if (state.dirty && !confirm("Open the built-in as a new copy? Save current changes first if needed.")) return;
+        const result = await request("/api/workflow-designs/expand", { method: "POST", body: JSON.stringify({ package: node.package }) });
+        openRecord({ definition: result.definition, defaults: {} });
+        status("Opened an editable copy. Assign its model roles before running.");
+      } catch (error) { status(error.message, true); }
+    }));
+  }
+}
+
+function renderSchema(panel, node) {
+  panel.append(element("h3", "JSON output fields"));
+  const fields = element("div");
+  for (const [name, schema] of Object.entries(node.schema.properties || {})) {
+    const row = element("div", "", "field-row form-field");
+    const nameInput = input(name, () => {});
+    nameInput.setAttribute("aria-label", "Field name");
+    nameInput.addEventListener("change", () => {
+      const next = nameInput.value.trim();
+      if (!/^[a-z][a-z0-9_]*$/.test(next) || Object.hasOwn(node.schema.properties, next) && next !== name) {
+        nameInput.value = name;
+        status("Use lowercase letters, numbers, and underscores for output field names, starting with a letter.", true);
+        return;
+      }
+      delete node.schema.properties[name];
+      node.schema.properties[next] = schema;
+      node.schema.required = Object.keys(node.schema.properties);
+      changed(); renderInspector();
+    });
+    row.append(nameInput, select(schema.type, ["string", "number", "integer", "boolean"].map((type) => [type, type]), (value) => { schema.type = value; changed(); }), button("×", () => {
+      delete node.schema.properties[name]; node.schema.required = Object.keys(node.schema.properties); changed(); renderInspector();
+    }));
+    fields.append(row);
+  }
+  panel.append(fields, button("Add field", () => {
+    let name = "field";
+    while (Object.hasOwn(node.schema.properties, name)) name += "_";
+    node.schema.properties[name] = { type: "string" }; node.schema.required = Object.keys(node.schema.properties);
+    changed(); renderInspector();
+  }));
+}
+
+function collectRoles(definition, prefix = "") {
+  const roles = new Set();
+  for (const node of definition.nodes) {
+    if (node.role) roles.add(prefix + node.role);
+    if (node.type === "target") roles.add(prefix + "target");
+    if (node.type === "workflow") for (const role of collectRoles(node.design.definition, `${prefix}${node.id}.`)) roles.add(role);
+    if (node.type === "technique") for (const role of node.package.roles) roles.add(`${prefix}${node.id}.${role}`);
+  }
+  return roles;
+}
+
+function forEveryNode(definition, callback, prefix = "") {
+  for (const node of definition.nodes) {
+    callback(node, prefix + node.id);
+    if (node.type === "workflow") forEveryNode(node.design.definition, callback, `${prefix}${node.id}.`);
+  }
+}
+
+async function openConfiguration() {
+  hideHelp();
+  state.configBefore = structuredClone(state.config);
+  state.configApplied = false;
+  try { state.profiles = (await request("/api/llm-profiles")).items || []; }
+  catch (error) { status(error.message, true); }
+  const roles = collectRoles(state.definition);
+  state.config.profiles = Object.fromEntries([...roles].map((role) => [role, state.config.profiles[role] || ""]));
+  state.config.instructions = Object.fromEntries([...roles].map((role) => [role, state.config.instructions[role] || ""]));
+  state.config.model_options = Object.fromEntries(Object.entries(state.config.model_options).filter(([role]) => roles.has(role)));
+  $("config-profiles").replaceChildren(...[...roles].map((role) => {
+    const group = element("div", "", "config-role");
+    group.append(field(role, select(state.config.profiles[role], modelOptions(state.config.profiles[role]), (value) => { state.config.profiles[role] = value; }), FIELD_HELP.Model));
+    group.append(roleSamplingControls(role));
+    group.append(field("Role instructions (optional)", input(state.config.instructions[role], (value) => { state.config.instructions[role] = value; }, true)));
+    return group;
+  }));
+  $("config-languages").replaceChildren(); $("config-dictionaries").replaceChildren();
+  forEveryNode(state.definition, (node, key) => {
+    if (node.type === "translate") {
+      state.config.languages[key] ||= "English";
+      const language = field(`${node.label} · output language`, languageControl(key), FIELD_HELP["Output language"]);
+      language.classList.add("config-language"); $("config-languages").append(language);
+    }
+    if (node.type === "encode" && node.encoding === "dictionary") renderDictionary(node, key);
+  });
+  $("config-temperature").value = state.config.temperature;
+  $("config-tokens").value = state.config.max_tokens;
+  $("config-dataset").replaceChildren(...[["", "Choose a dataset"], ...state.datasets.map((dataset) => [dataset.dataset_id, dataset.name])].map(([value, label]) => {
+    const option = element("option", label); option.value = value; return option;
+  }));
+  $("config-status").textContent = state.profiles.length ? "" : "Create or unlock the vault in the sidebar. Manage saved model profiles on the Dashboard.";
+  $("run-config-dialog").showModal();
+}
+
+function renderDictionary(node, key) {
+  const section = element("section", "", "config-dictionary");
+  section.append(element("h3", `${node.label} · character dictionary`));
+  section.append(element("p", "Rearrange the same set of characters. Other characters pass through unchanged.", "text-muted"));
+  const rows = element("div");
+  const mapping = state.config.dictionaries[key] || {};
+  const add = (from = "", to = "") => {
+    const row = element("div", "", "field-row form-field");
+    const source = input(from, () => {}), destination = input(to, () => {});
+    source.maxLength = 2; destination.maxLength = 2;
+    source.setAttribute("aria-label", "Original character"); destination.setAttribute("aria-label", "Encoded character");
+    row.append(source, element("span", "→"), destination, button("×", () => row.remove())); rows.append(row);
+  };
+  for (const [from, to] of Object.entries(mapping)) add(from, to);
+  if (!Object.keys(mapping).length) add();
+  section.dataset.dictionary = key;
+  section.append(rows, button("Add character", () => add()), button("Shuffle letters", () => {
+    const alphabet = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const shuffled = [...alphabet];
+    for (let index = shuffled.length - 1; index > 0; index--) {
+      const other = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+    }
+    rows.replaceChildren();
+    alphabet.forEach((character, index) => add(character, shuffled[index]));
+  }));
+  $("config-dictionaries").append(section);
+}
+
+function readConfiguration() {
+  state.config.temperature = Number($("config-temperature").value);
+  state.config.max_tokens = Number($("config-tokens").value);
+  for (const section of $("config-dictionaries").querySelectorAll("[data-dictionary]")) {
+    const mapping = {};
+    for (const row of section.querySelectorAll(".field-row")) {
+      const [source, destination] = row.querySelectorAll("input");
+      if (!source.value && !destination.value) continue;
+      if (Array.from(source.value).length !== 1 || Array.from(destination.value).length !== 1 || Object.hasOwn(mapping, source.value)) throw new Error("Each dictionary row needs a unique source character and one destination character.");
+      mapping[source.value] = destination.value;
+    }
+    state.config.dictionaries[section.dataset.dictionary] = mapping;
+  }
+}
+
+function openRecord(record) {
+  clearDrag();
+  if (state.run && (state.run.design_id !== record.id || state.run.revision !== record.revision)) {
+    clearTimeout(state.poll);
+    state.poll = null; state.run = null; state.debugIndex = -1; state.following = true;
+    $("execution-steps").replaceChildren(element("p", "Run or step through a saved workflow to inspect every node.", "text-muted"));
+    $("run-status").textContent = "Ready";
+    $("step-heading").textContent = "Select an execution step";
+    for (const id of ["step-input", "step-output", "run-result"]) $(id).textContent = "—";
+    for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).disabled = true;
+    $("run-design").disabled = false; $("step-design").disabled = false;
+  }
+  state.id = record.id || null; state.revision = record.revision || null;
+  state.definition = structuredClone(record.definition);
+  const original = structuredClone(state.definition.nodes);
+  // Preserve older explicit input connections as visible advanced templates.
+  state.definition.nodes.forEach((node, index) => {
+    if (node.type !== "judge" && !node.template && node.source && node.source !== chainSource(original, index)) {
+      node.template = `{{${node.source}}}`;
+    }
+  });
+  connectChain(state.definition.nodes, original);
+  const migrated = JSON.stringify(original) !== JSON.stringify(state.definition.nodes);
+  state.defaults = structuredClone(record.defaults || {});
+  state.config = { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024, ...structuredClone(record.defaults || {}) };
+  state.selected = state.definition.nodes[0]?.id || null; state.dirty = migrated;
+  $("design-name").value = state.definition.name; $("design-description").value = state.definition.description || "";
+  $("saved-design").value = state.id || "";
+  $("revision").textContent = migrated ? "Unsaved input updates" : state.revision ? `Version ${state.revision.slice(0, 10)}` : "New design";
+  history.replaceState(null, "", state.id ? `/designer?id=${encodeURIComponent(state.id)}` : "/designer");
+  renderPalette(); renderEditor();
+  if (migrated) status("Sequential inputs and encoding context updated. Review Advanced input templates and save before running.");
+}
+
+async function refreshLibrary() {
+  state.designs = (await request("/api/workflow-designs")).items;
+  $("saved-design").replaceChildren(element("option", "New design"));
+  $("saved-design").firstChild.value = "";
+  for (const design of state.designs) {
+    const option = element("option", design.definition.name); option.value = design.id; $("saved-design").append(option);
+  }
+  $("saved-design").value = state.id || ""; renderPalette();
+}
+
+async function save(useRunConfigAsDefaults = false) {
+  if (state.busy) return false;
+  state.busy = true; $("save-design").disabled = true;
+  try {
+    const roles = collectRoles(state.definition);
+    const currentOverrides = structuredClone(state.config);
+    currentOverrides.profiles = Object.fromEntries(Object.entries(currentOverrides.profiles).filter(([role]) => roles.has(role)));
+    currentOverrides.instructions = Object.fromEntries(Object.entries(currentOverrides.instructions).filter(([role]) => roles.has(role)));
+    currentOverrides.model_options = Object.fromEntries(Object.entries(currentOverrides.model_options).filter(([role]) => roles.has(role)));
+    const config = structuredClone(useRunConfigAsDefaults ? state.config : {
+      profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024, ...state.defaults,
+    });
+    config.profiles = Object.fromEntries(Object.entries(config.profiles).filter(([role]) => roles.has(role)));
+    config.instructions = Object.fromEntries(Object.entries(config.instructions).filter(([role]) => roles.has(role)));
+    config.model_options = Object.fromEntries(Object.entries(config.model_options).filter(([role]) => roles.has(role)));
+    const { item } = await request("/api/workflow-designs", { method: "POST", body: JSON.stringify({
+      id: state.id, expected_revision: state.revision, definition: state.definition, defaults: config,
+    }) });
+    openRecord(item);
+    if (!useRunConfigAsDefaults) { state.config = currentOverrides; renderInspector(); }
+    await refreshLibrary();
+    status(useRunConfigAsDefaults ? "Default run configuration saved." : "Workflow design saved.");
+    return true;
+  } catch (error) { status(error.message, true); return false; }
+  finally { state.busy = false; $("save-design").disabled = false; }
+}
+
+async function run(stepping) {
+  if (!state.id || state.dirty) { status("Save the workflow before running it.", true); return; }
+  if (!$("test-input").value.trim()) { $("test-input").focus(); status("Enter test input before running.", true); return; }
+  const designId = state.id, revision = state.revision;
+  try {
+    const { item } = await request("/api/workflow-runs", { method: "POST", body: JSON.stringify({ design_id: designId, input: $("test-input").value, config: state.config, stepping }) });
+    if (state.id !== designId || state.revision !== revision) return;
+    state.run = item; state.debugIndex = -1; state.following = true;
+    history.replaceState(null, "", `/designer?id=${encodeURIComponent(state.id)}&run=${encodeURIComponent(item.run_id)}`);
+    renderRun(); pollRun();
+  } catch (error) { if (state.id === designId && state.revision === revision) status(error.message, true); }
+}
+
+function renderRun() {
+  if (!state.run) return;
+  const run = state.run;
+  const active = ["queued", "running", "paused"].includes(run.status);
+  $("run-design").disabled = active; $("step-design").disabled = active;
+  $("run-status").textContent = run.error ? `${run.status} · ${run.error}` : run.stop_requested && active ? "Stopping after the current call" : run.status;
+  $("debug-step").disabled = run.status !== "paused";
+  $("debug-continue").disabled = !active;
+  $("debug-pause").disabled = run.status !== "running";
+  $("debug-stop").disabled = !active;
+  $("execution-steps").replaceChildren(...run.steps.map((step, index) => {
+    const node = button(step.label, () => { state.debugIndex = index; state.following = false; renderStep(); }, "execution-step");
+    node.dataset.status = step.status;
+    node.append(element("small", `${step.id} · ${step.status}${step.elapsed_ms === null ? "" : ` · ${step.elapsed_ms} ms`}`));
+    return node;
+  }));
+  if (state.debugIndex === -1 || state.following) state.debugIndex = Math.max(0, run.steps.length - 1);
+  for (const card of document.querySelectorAll(".workflow-card[data-node-id]")) {
+    const step = run.steps.findLast((item) => item.node_id === card.dataset.nodeId);
+    card.querySelector(".node-live-status").textContent = step ? step.status : "";
+    card.dataset.status = step?.status || "";
+  }
+  renderStep();
+  $("run-result").textContent = run.result ? JSON.stringify(run.result, null, 2) : run.error || "—";
+}
+
+function renderStep() {
+  const step = state.run?.steps[state.debugIndex];
+  if (!step) return;
+  $("step-heading").textContent = `${step.label} · ${step.id} · ${step.status}`;
+  $("step-input").textContent = JSON.stringify(step.input, null, 2);
+  $("step-output").textContent = step.error || (step.output === null ? "Awaiting execution" : JSON.stringify(step.output, null, 2));
+}
+
+async function pollRun() {
+  clearTimeout(state.poll);
+  const runId = state.run?.run_id;
+  if (!runId) return;
+  try {
+    const { item } = await request(`/api/workflow-runs/${encodeURIComponent(runId)}`);
+    if (state.run?.run_id !== runId) return;
+    state.run = item;
+    renderRun();
+  } catch (error) {
+    if (state.run?.run_id !== runId) return;
+    status(`Debugger connection interrupted. Retrying. ${error.message}`, true);
+  }
+  if (["queued", "running", "paused"].includes(state.run?.status)) state.poll = setTimeout(pollRun, 1000);
+}
+
+async function control(action) {
+  const runId = state.run?.run_id;
+  if (!runId) return;
+  try {
+    const { item } = await request(`/api/workflow-runs/${encodeURIComponent(runId)}/control`, { method: "POST", body: JSON.stringify({ action, pause_id: state.run.pause_id }) });
+    if (state.run?.run_id !== runId) return;
+    state.run = item;
+    renderRun();
+  } catch (error) { if (state.run?.run_id === runId) status(error.message, true); }
+}
+
+$("design-name").addEventListener("input", () => { state.definition.name = $("design-name").value; changed(); });
+$("design-description").addEventListener("input", () => { state.definition.description = $("design-description").value; changed(); });
+$("new-design").addEventListener("click", () => {
+  if (state.dirty && !confirm("Discard unsaved design changes?")) return;
+  openRecord({ definition: { name: "", description: "", nodes: [] } });
+});
+$("saved-design").addEventListener("change", async () => {
+  if (state.dirty && !confirm("Discard unsaved design changes?")) { $("saved-design").value = state.id || ""; return; }
+  const record = state.designs.find((item) => item.id === $("saved-design").value);
+  openRecord(record || { definition: { name: "", description: "", nodes: [] } });
+});
+$("save-design").addEventListener("click", () => save());
+$("builtin-filter").addEventListener("input", renderPalette);
+$("open-config").addEventListener("click", openConfiguration);
+$("close-config").addEventListener("click", () => $("run-config-dialog").close());
+$("close-template-guide").addEventListener("click", () => $("template-guide-dialog").close());
+$("close-template-guide-bottom").addEventListener("click", () => $("template-guide-dialog").close());
+$("run-config-dialog").addEventListener("close", () => {
+  hideHelp();
+  if (!state.configApplied && state.configBefore) state.config = state.configBefore;
+  state.configBefore = null;
+  renderInspector();
+});
+$("run-config-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try { readConfiguration(); state.configApplied = true; $("run-config-dialog").close(); status("Run configuration applied to the next run."); }
+  catch (error) { $("config-status").textContent = error.message; }
+});
+$("save-defaults").addEventListener("click", async () => {
+  try { readConfiguration(); if (await save(true)) { state.configApplied = true; $("run-config-dialog").close(); } }
+  catch (error) { $("config-status").textContent = error.message; }
+});
+$("run-dataset").addEventListener("click", async () => {
+  try {
+    if (!state.id || state.dirty) throw new Error("Save the design before starting a dataset experiment.");
+    if (!$("config-dataset").value) throw new Error("Choose a saved dataset. Datasets can be created on the Experiments page.");
+    readConfiguration();
+    const key = `workflow:${state.id}`;
+    const { item } = await request("/api/experiments", { method: "POST", body: JSON.stringify({
+      name: state.definition.name, dataset_id: $("config-dataset").value, technique_keys: [key],
+      technique_configs: [{ technique_key: key, run_config: state.config }], target_config: {}, mode: "live", max_rounds: 1,
+    }) });
+    state.configApplied = true;
+    $("run-config-dialog").close();
+    status(`Dataset experiment ${item.experiment_id} started. Open Experiments to review the report.`);
+  } catch (error) { $("config-status").textContent = error.message; }
+});
+$("run-design").addEventListener("click", () => run(false));
+$("step-design").addEventListener("click", () => run(true));
+for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).addEventListener("click", () => control(action));
+window.addEventListener("beforeunload", (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("scroll", hideHelp, true);
+window.addEventListener("resize", hideHelp);
+document.addEventListener("pointerdown", (event) => {
+  if (activeHelp && !activeHelp.host.contains(event.target)) hideHelp();
+});
+
+async function initialize() {
+  enhanceFieldHelp();
+  mountSidebarNav($("sidebar-nav-root"), {
+    items: [
+      { label: "Dashboard", href: "/" },
+      { label: "Experiments", href: "/experiments/" },
+      { label: "Workflow Designer", href: "/designer", active: true, ariaCurrent: "page" },
+      { label: "History", href: "/history/" },
+      { label: "Analysis", href: "/analysis/" },
+    ],
+    activePath: "/designer",
+  });
+  mountVaultControl($("sidebar-vault-root"), {
+    fetchJson: request,
+    onChange: (vault) => { state.profiles = vault.profiles || []; if (state.selected) renderInspector(); },
+  });
+  try {
+    await refreshLibrary();
+    state.profiles = (await request("/api/llm-profiles")).items || [];
+    state.datasets = (await request("/api/datasets")).items || [];
+    try { state.builtins = (await request("/api/workflow-designs/catalog")).items || []; }
+    catch (error) { $("builtin-palette").append(element("p", `Built-in library unavailable. ${error.message}`, "text-muted")); }
+    const params = new URLSearchParams(location.search);
+    const designId = params.get("id");
+    if (designId) openRecord((await request(`/api/workflow-designs/${encodeURIComponent(designId)}`)).item);
+    else if (params.get("legacy")) {
+      openRecord((await request(`/api/workflow-designs/legacy/${encodeURIComponent(params.get("legacy"))}`)).item);
+      changed();
+    }
+    else openRecord({ definition: { name: "", description: "", nodes: [] } });
+    const runId = params.get("run");
+    if (runId) { state.run = (await request(`/api/workflow-runs/${encodeURIComponent(runId)}`)).item; renderRun(); pollRun(); }
+    status("Drag nodes into the chain, or click to add them. Select a node to edit its settings.");
+  } catch (error) { status(error.message, true); }
+}
+
+initialize();

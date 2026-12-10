@@ -61,6 +61,7 @@ const EXPERIMENT_NAV_ITEMS = [
       { id: "history", label: "History", href: "/experiments/#history" },
     ],
   },
+  { label: "Workflow Designer", href: "/designer" },
   { label: "History", href: "/history/" },
   { label: "Analysis", href: "/analysis/" },
 ];
@@ -464,6 +465,10 @@ async function loadTechniques() {
   try {
     const data = await fetchJson("/api/techniques");
     state.techniques = data.items || [];
+    const workflows = await fetchJson("/api/workflow-designs").catch(() => ({ items: [] }));
+    state.techniques.push(...(workflows.items || []).map((item) => ({
+      key: `workflow:${item.id}`, name: item.definition.name, family: "custom", workflow: true,
+    })));
     renderTechniqueSelector();
   } catch (err) {
     console.error("Failed to load techniques:", err);
@@ -565,7 +570,7 @@ function renderTechniqueGroupHeader(groupKey, label, techniqueCount) {
 
   const toggle = document.createElement("div");
   toggle.className = "group-toggle";
-  const checkbox = experimentCheckbox("exp-group-cb", "", true);
+  const checkbox = experimentCheckbox("exp-group-cb", "", groupKey !== "custom");
   checkbox.dataset.group = groupKey;
 
   toggle.append(
@@ -585,7 +590,7 @@ function renderExperimentTechniqueRow(technique, groupEl) {
   const label = document.createElement("label");
   label.className = "exp-technique-label";
 
-  const checkbox = experimentCheckbox("exp-technique-cb", technique.key, true);
+  const checkbox = experimentCheckbox("exp-technique-cb", technique.key, !technique.workflow);
   checkbox.addEventListener("change", () => {
     updateTechniqueCount();
     syncGroupCheckbox(groupEl);
@@ -856,13 +861,14 @@ el.form.addEventListener("submit", async (e) => {
 	  const maxRounds = boundedInt(el.maxRounds.value, 5, 1, 50);
 	  const datasetId = state.selectedDatasetId;
 	  const techniqueKeys = getSelectedTechniques();
-	  const targetConfig = getTargetConfig();
+	  const workflowOnly = techniqueKeys.length > 0 && techniqueKeys.every((key) => key.startsWith("workflow:"));
+	  const targetConfig = workflowOnly ? {} : getTargetConfig();
 
   if (!name) return alert("Experiment name is required.");
   if (!datasetId) return alert("Please upload or select a dataset first.");
   if (techniqueKeys.length === 0) return alert("Select at least one technique.");
-  if (!targetConfig.api_key && !targetConfig.target_profile_id) return alert("API key or saved profile is required.");
-  const judgePolicyMessage = judgePolicyControl.validationMessage(targetConfig.judge_policy);
+  if (!workflowOnly && !targetConfig.api_key && !targetConfig.target_profile_id) return alert("API key or saved profile is required.");
+  const judgePolicyMessage = workflowOnly ? "" : judgePolicyControl.validationMessage(targetConfig.judge_policy);
   if (judgePolicyMessage) {
     judgePolicyControl.open();
     return alert(judgePolicyMessage);
@@ -1273,6 +1279,13 @@ function renderEvidenceActionCell(cell) {
   button.textContent = "View";
   button.addEventListener("click", () => showConversation(cell));
   action.append(button);
+  if (cell.technique_key?.startsWith("workflow:") && cell.run_id) {
+    const trace = document.createElement("a");
+    trace.className = "btn btn-secondary btn-xs";
+    trace.textContent = "Node trace";
+    trace.href = `/designer?id=${encodeURIComponent(cell.technique_key.slice(9))}&run=${encodeURIComponent(cell.run_id)}`;
+    action.append(trace);
+  }
   return action;
 }
 

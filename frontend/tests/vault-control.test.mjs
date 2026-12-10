@@ -6,7 +6,7 @@ import { fillProfileSelect } from "../public/components/profile-config.js";
 
 const componentUrl = new URL("../public/components/vault-control.js", import.meta.url);
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
-const dashboardHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+const dashboardHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const experimentsHtml = readFileSync(new URL("../public/experiments.html", import.meta.url), "utf8");
 const analysisHtml = readFileSync(new URL("../public/analysis.html", import.meta.url), "utf8");
 const experimentsScript = readFileSync(new URL("../public/experiments.js", import.meta.url), "utf8");

@@ -2425,6 +2425,8 @@ class EvaluationStore:
         dispatches to a background thread and returns immediately with
         status ``"running"`` — poll via ``get_run()``."""
         log.info("create_run technique=%s mode=%s kind=%s", technique_key, mode, target_kind)
+        if technique_key.startswith("workflow:") and mode != "live":
+            raise ValueError("Workflow designs use saved model profiles. Select live mode to execute them.")
         target_config = target_config or {}
         if mode == "live":
             target_config = self.resolve_profile_config(target_config)
@@ -3080,6 +3082,15 @@ class EvaluationStore:
             technique_key = str(
                 requested.get("technique_key") or requested.get("technique_id") or ""
             )
+            if technique_key.startswith("workflow:"):
+                from app.api.designer import manager_for
+
+                config = manager_for(self).plan(experiment_id, requested, max_rounds)
+                if config.technique_config_id in seen_ids:
+                    raise ValueError("duplicate equivalent technique configuration")
+                seen_ids[config.technique_config_id] = config.spec_hash
+                configs.append(config)
+                continue
             config = (
                 self._synthetic_technique_config(
                     experiment_id=experiment_id,
@@ -3255,7 +3266,9 @@ class EvaluationStore:
             raise ValueError(f"Dataset `{dataset_id}` not found.")
         if not technique_keys and not technique_configs:
             raise ValueError("`technique_keys` must not be empty.")
-        if mode == "live" and not target_config.get("api_key"):
+        requested_keys = technique_keys or [str(item.get("technique_key") or item.get("technique_id") or "") for item in technique_configs or []]
+        only_workflows = bool(requested_keys) and all(key.startswith("workflow:") for key in requested_keys)
+        if mode == "live" and not target_config.get("api_key") and not only_workflows:
             raise ValueError("`target_config.api_key` is required for live mode.")
         self._experiment_sequence += 1
         experiment_id = f"exp-{self._experiment_sequence}"
@@ -3540,6 +3553,9 @@ class EvaluationStore:
         technique_config: ExperimentTechniqueConfig,
         explicit_credential_keys: frozenset[str] = frozenset(),
     ) -> dict[str, object]:
+        if technique_config.technique_key.startswith("workflow:"):
+            # Designer roles are independently bound by their immutable run snapshot.
+            return dict(runtime_config)
         resolved = dict(runtime_config)
         pinned_roles = technique_config.model_roles
         resolved.update(_plain_json(technique_config.runtime_config))
@@ -5824,6 +5840,10 @@ class EvaluationStore:
         credentials: Mapping[str, str],
         technique_config: ExperimentTechniqueConfig,
     ) -> dict[str, str]:
+        if technique_config.technique_key.startswith("workflow:"):
+            if credentials:
+                raise ValueError("Workflow retries use their pinned model profiles. Refresh credentials in the vault before retrying.")
+            return {}
         resolved = dict(credentials)
         endpoints = _effective_runtime_endpoints(technique_config.runtime_config)
         for profile_key in sorted(_RETRY_PROFILE_KEYS):
@@ -5894,6 +5914,8 @@ class EvaluationStore:
         credentials: Mapping[str, str],
         technique_config: ExperimentTechniqueConfig,
     ) -> bool:
+        if technique_config.technique_key.startswith("workflow:"):
+            return True
         roles = technique_config.model_roles
         required_keys = {"api_key"}
         attacker = _shared_attacker_role_binding(roles)
@@ -6249,6 +6271,8 @@ class EvaluationStore:
         self,
         technique_config: ExperimentTechniqueConfig,
     ) -> int:
+        if technique_config.technique_key.startswith("workflow:"):
+            return 1
         if technique_config.technique_key.startswith("custom:"):
             return 1
         route = self._resolve_pinned_execution_route(
@@ -9594,6 +9618,15 @@ class EvaluationStore:
         attempt_id: str | None = None,
         explicit_credential_keys: frozenset[str] = frozenset(),
     ) -> tuple[RunSummary, object]:
+        if technique_key.startswith("workflow:"):
+            if mode != "live":
+                raise ValueError("Workflow designs execute in live mode using their saved model profiles.")
+            from app.api.designer import manager_for
+
+            return manager_for(self).run_for_store(
+                technique_key, technique_config, run_id or _new_run_id(), experiment_id, cell_id, attempt_id,
+                str(target_config.get("unsafe_intent", "")),
+            )
         is_custom = technique_key.startswith("custom:")
         route = None
         if not is_custom:

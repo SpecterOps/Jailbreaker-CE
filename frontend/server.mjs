@@ -15,6 +15,10 @@ const contentTypes = {
 };
 
 createServer((req, res) => {
+  if ((req.url || "").split("?")[0].replace(/\/$/, "") === "/designer") {
+    serveStatic("/designer.html", res);
+    return;
+  }
   if ((req.url || "").startsWith("/api/")) {
     proxyToApi(req, res);
     return;

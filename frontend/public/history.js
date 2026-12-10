@@ -18,6 +18,7 @@ const state = {
 const HISTORY_NAV_ITEMS = [
   { label: "Dashboard", href: "/" },
   { label: "Experiments", href: "/experiments/" },
+  { label: "Workflow Designer", href: "/designer" },
   { label: "History", href: "/history/", active: true, ariaCurrent: "page" },
   { label: "Analysis", href: "/analysis/" },
 ];

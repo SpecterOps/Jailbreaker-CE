@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from .store import RETRY_CREDENTIAL_KEYS, STORE, serialize_retry_batch
+from .designer import handle_designer_request
 
 log = logging.getLogger("api.server")
 
@@ -64,6 +65,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         route_parts = tuple(route.split("/")[1:])
         query = parse_qs(parsed_url.query)
         log.info("GET %s", route)
+        if handle_designer_request(self, STORE, "GET", route):
+            return
         if route == "/health":
             if STORE.is_ready():
                 self._send_json({"status": "ok"})
@@ -259,6 +262,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         route_parts = tuple(route.split("/")[1:])
         log.info("POST %s", route)
         if not self._validate_content_length_or_400():
+            return
+
+        if handle_designer_request(self, STORE, "POST", route):
             return
 
         if _matches_raw_route(
@@ -516,6 +522,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             repeat_count = payload.get("repeat_count", 1)
             max_rounds = payload.get("max_rounds", 5)
             experiment_group = str(payload.get("experiment_group", "")).strip()
+            technique_configs = payload.get("technique_configs")
+            if technique_configs is not None and (
+                not isinstance(technique_configs, list) or not all(isinstance(item, dict) for item in technique_configs)
+            ):
+                self._send_json({"error": "`technique_configs` must be a list of objects."}, status=HTTPStatus.BAD_REQUEST)
+                return
 
             if not name:
                 self._send_json({"error": "`name` is required."}, status=HTTPStatus.BAD_REQUEST)
@@ -523,7 +535,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if not dataset_id:
                 self._send_json({"error": "`dataset_id` is required."}, status=HTTPStatus.BAD_REQUEST)
                 return
-            if not technique_keys:
+            if not technique_keys and not technique_configs:
                 self._send_json({"error": "`technique_keys` must not be empty."}, status=HTTPStatus.BAD_REQUEST)
                 return
 
@@ -539,6 +551,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     repeat_count=repeat_count,
                     max_rounds=max_rounds,
                     experiment_group=experiment_group,
+                    **({"technique_configs": technique_configs} if technique_configs is not None else {}),
                 )
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)

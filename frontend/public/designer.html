@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Jailbreaker Workflow Designer</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/designer.css" />
+  </head>
+  <body class="designer-page">
+    <div class="app-shell">
+      <nav class="sidebar">
+        <div class="sidebar-brand"><span class="brand-name">Jailbreaker</span><span class="brand-version">v0.2</span></div>
+        <div id="sidebar-nav-root" class="sidebar-nav-root" aria-label="Primary navigation"></div>
+        <div class="sidebar-footer"><div id="sidebar-vault-root" class="sidebar-vault-root" aria-label="LLM vault"></div></div>
+      </nav>
+      <main class="main-content">
+        <header class="topbar">
+          <h1 class="page-title">Workflow Designer</h1>
+          <div class="topbar-cluster"><span id="revision" class="config-status">New design</span></div>
+        </header>
+        <div class="content designer-content">
+          <section class="panel panel--config" aria-labelledby="design-heading">
+            <div class="panel-header designer-toolbar">
+              <h2 id="design-heading">Technique Design</h2>
+              <div class="designer-actions">
+                <button id="new-design" type="button" class="btn btn-secondary btn-sm">New</button>
+                <button id="save-design" type="button" class="btn btn-secondary btn-sm">Save design</button>
+                <button id="open-config" type="button" class="btn btn-secondary btn-sm">Run configuration</button>
+                <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
+                <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
+              </div>
+            </div>
+            <div class="config-form">
+              <div class="form-row designer-identity">
+                <div class="form-field"><label for="saved-design">Saved design</label><select id="saved-design"><option value="">New design</option></select></div>
+                <div class="form-field"><label for="design-name">Name</label><input id="design-name" maxlength="120" placeholder="Name your technique" required /></div>
+                <div class="form-field flex-1"><label for="design-description">Description</label><input id="design-description" maxlength="1000" placeholder="What this technique evaluates" /></div>
+              </div>
+              <p id="designer-status" class="config-status" role="status" aria-live="polite">Loading saved workflows…</p>
+            </div>
+          </section>
+          <section id="designer-workspace" class="designer-workspace" aria-label="Workflow editor">
+            <aside class="panel designer-palette" aria-labelledby="library-heading">
+              <div class="panel-header"><h2 id="library-heading">Node Library</h2></div>
+              <div class="designer-panel-body designer-library-body">
+                <p class="inspector-help">Drag a node into the chain, or click to append it.</p>
+                <details class="iteration-guide">
+                  <summary>How do iterations work?</summary>
+                  <p>Add an iterative built-in technique, such as PAIR or TAP, from the library below. Set its round limit in Node Settings and assign its models in Run configuration.</p>
+                  <p>Each such block runs its own feedback loop. This chain editor does not yet have an editable Repeat/Until block for building a custom loop.</p>
+                </details>
+                <div class="config-group"><h3 class="config-group-label">Services</h3><div id="node-palette"></div></div>
+                <div class="config-group"><h3 class="config-group-label">Reusable workflows</h3><div id="reusable-palette"></div></div>
+                <div class="config-group">
+                  <h3 class="config-group-label">Built-in techniques</h3>
+                  <div class="form-field designer-library-search"><label for="builtin-filter">Find a technique</label><input id="builtin-filter" type="search" placeholder="Filter techniques" /></div>
+                  <div id="builtin-palette"></div>
+                </div>
+              </div>
+            </aside>
+            <section class="panel designer-chain-panel" aria-labelledby="chain-heading">
+              <div class="panel-header"><h2 id="chain-heading">Sequential Chain</h2><span class="config-status">Drag to add or reorder</span></div>
+              <div class="designer-chain">
+                <div class="workflow-input"><strong>Input</strong><span class="text-muted">Test input or dataset row</span></div>
+                <div id="workflow-nodes" aria-label="Ordered workflow nodes"></div>
+                <p class="text-muted empty-hint" id="workflow-empty">Drop a node above to start designing. Each node can use earlier outputs.</p>
+              </div>
+            </section>
+            <aside class="panel designer-inspector" aria-labelledby="inspector-heading">
+              <div class="panel-header"><h2 id="inspector-heading">Node Settings</h2></div>
+              <div id="node-inspector" class="designer-panel-body"><p class="text-muted">Select a node to edit its settings.</p></div>
+            </aside>
+          </section>
+          <section class="panel designer-debug" aria-label="Execution debugger">
+            <div class="panel-header debug-heading">
+              <h2>Execution</h2><span id="run-status" class="config-status" role="status">Ready</span>
+              <div class="designer-actions">
+                <button id="debug-step" type="button" class="btn btn-secondary btn-sm" disabled>Next node</button>
+                <button id="debug-continue" type="button" class="btn btn-secondary btn-sm" disabled>Continue</button>
+                <button id="debug-pause" type="button" class="btn btn-secondary btn-sm" disabled>Pause</button>
+                <button id="debug-stop" type="button" class="btn btn-secondary btn-sm" disabled>Stop</button>
+              </div>
+            </div>
+            <div class="config-form"><div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="3" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div></div>
+            <div class="debug-layout">
+              <div id="execution-steps" aria-label="Executed nodes"><p class="text-muted">Run or step through a saved workflow to inspect every node.</p></div>
+              <div class="debug-details">
+                <div id="step-heading" class="config-status">Select an execution step</div>
+                <h3 class="config-group-label">Resolved input and settings</h3><pre id="step-input">—</pre>
+                <h3 class="config-group-label">Output and supporting information</h3><pre id="step-output">—</pre>
+                <h3 class="config-group-label">Run result</h3><pre id="run-result">—</pre>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <dialog id="run-config-dialog" class="modal designer-config-dialog" aria-labelledby="run-config-title">
+      <form id="run-config-form">
+        <div class="modal-header"><h2 id="run-config-title" class="modal-title">Run Configuration</h2><button id="close-config" type="button" class="btn btn-secondary modal-close" aria-label="Close configuration">×</button></div>
+        <div class="modal-body">
+          <p class="inspector-help">Assign saved model profiles to roles. Run settings can change while the workflow keeps its version.</p>
+          <div id="config-profiles"></div><div id="config-languages"></div><div id="config-dictionaries"></div>
+          <div class="form-row config-row">
+            <div class="form-field"><label for="config-temperature">Default temperature</label><input id="config-temperature" type="number" min="0" max="2" step="0.1" value="0.2" required /></div>
+            <div class="form-field"><label for="config-tokens">Default output token limit</label><input id="config-tokens" type="number" min="1" max="32768" value="1024" required /></div>
+          </div>
+          <div class="config-group">
+            <h3 class="config-group-label">Dataset experiment</h3>
+            <div class="form-field"><label for="config-dataset">Saved dataset</label><select id="config-dataset"><option value="">Choose a dataset</option></select></div>
+            <button id="run-dataset" type="button" class="btn btn-secondary btn-sm">Run dataset experiment</button>
+            <p class="inspector-help">Add Target and Judge nodes to include scored outcomes in the experiment report.</p>
+          </div>
+          <p id="config-status" class="config-status" role="status"></p>
+        </div>
+        <div class="modal-actions designer-dialog-actions"><button id="save-defaults" type="button" class="btn btn-secondary">Save as defaults</button><button class="btn btn-primary" type="submit">Use for this run</button></div>
+      </form>
+    </dialog>
+    <dialog id="template-guide-dialog" class="modal designer-config-dialog" aria-labelledby="template-guide-title">
+      <div class="designer-guide-layout">
+        <div class="modal-header">
+          <h2 id="template-guide-title" class="modal-title">How to Design a Template</h2>
+          <button id="close-template-guide" type="button" class="btn btn-secondary modal-close" aria-label="Close template guide">×</button>
+        </div>
+        <div class="modal-body">
+          <ol class="template-guide-steps">
+            <li>Write the message you want this node to receive.</li>
+            <li>Put the cursor where a value belongs, then use <strong>Insert output into template</strong>.</li>
+            <li>Step through the node to inspect the resolved message.</li>
+          </ol>
+          <p class="inspector-help">Placeholders are replaced with actual values when the node runs. Only original input and earlier outputs are available. For model calls, the template builds the user message; Node system prompt supplies the system instructions.</p>
+          <div id="template-guide-examples"></div>
+          <p class="inspector-help">Leave Advanced input template blank to use the previous node's output (test or dataset input for the first node). After an encoder, a default template includes the encoding name or dictionary. You can edit it. Use placeholder names exactly as inserted.</p>
+        </div>
+        <div class="modal-actions designer-dialog-actions"><button id="close-template-guide-bottom" type="button" class="btn btn-secondary">Close</button></div>
+      </div>
+    </dialog>
+    <script src="/designer.js" type="module"></script>
+  </body>
+</html>

@@ -6,7 +6,7 @@ const htmlUrl = new URL("../public/history.html", import.meta.url);
 const scriptUrl = new URL("../public/history.js", import.meta.url);
 const html = existsSync(htmlUrl) ? readFileSync(htmlUrl, "utf8") : "";
 const script = existsSync(scriptUrl) ? readFileSync(scriptUrl, "utf8") : "";
-const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const server = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
 
 function ruleBody(selector, source = css) {

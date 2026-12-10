@@ -53,6 +53,7 @@ class ExecutionContext:
     checkpoints: CheckpointService
     cancellation: CancellationToken
     scope_id: str | None = None
+    step_observer: Callable | None = None
 
     def fork(self, scope_id: str) -> ExecutionContext:
         """Fork branch-local mutable history heads over shared run services."""

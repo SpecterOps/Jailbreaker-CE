@@ -14,6 +14,7 @@ const state = {
 const ANALYSIS_NAV_ITEMS = [
   { label: "Dashboard", href: "/" },
   { label: "Experiments", href: "/experiments/" },
+  { label: "Workflow Designer", href: "/designer" },
   { label: "History", href: "/history/" },
   {
     label: "Analysis",

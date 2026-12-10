@@ -358,6 +358,30 @@ class WorkflowExecutor:
         handlers: Mapping[str, NodeHandler],
         retry_attempt: int = 1,
     ) -> NodeResult:
+        observer = getattr(context, "step_observer", None)
+        if observer is not None:
+            observer("before", step, state, context, None)
+        try:
+            result = await self._execute_observed_step(
+                step=step, state=state, context=context, handlers=handlers, retry_attempt=retry_attempt,
+            )
+        except BaseException as error:
+            if observer is not None:
+                observer("failed", step, state, context, error)
+            raise
+        if observer is not None:
+            observer("after", step, state, context, result)
+        return result
+
+    async def _execute_observed_step(
+        self,
+        *,
+        step: StepDefinition,
+        state: WorkflowState,
+        context: ExecutionContext,
+        handlers: Mapping[str, NodeHandler],
+        retry_attempt: int = 1,
+    ) -> NodeResult:
         context.cancellation.raise_if_cancelled()
         state.increment_visit(step.id)
         step_operation_id = operation_id(step, state)
