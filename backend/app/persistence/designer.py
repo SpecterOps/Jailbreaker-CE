@@ -113,6 +113,22 @@ class DesignerRepository:
             )
         return deepcopy(record)
 
+    def create_run(self, snapshot: dict) -> bool:
+        """Reserve a run ID before launching its worker."""
+        if self.dsn is None:
+            with self.lock:
+                if snapshot["run_id"] in self.runs:
+                    return False
+                self.runs[snapshot["run_id"]] = deepcopy(snapshot)
+                return True
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "INSERT INTO workflow_design_runs (run_id, snapshot) VALUES (%s, %s::jsonb) "
+                "ON CONFLICT (run_id) DO NOTHING",
+                (snapshot["run_id"], json.dumps(snapshot)),
+            )
+            return cursor.rowcount == 1
+
     def save_run(self, snapshot: dict) -> None:
         if self.dsn is None:
             with self.lock:

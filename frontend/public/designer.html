@@ -26,9 +26,6 @@
               <div class="designer-actions">
                 <button id="new-design" type="button" class="btn btn-secondary btn-sm">New</button>
                 <button id="save-design" type="button" class="btn btn-secondary btn-sm">Save design</button>
-                <button id="open-config" type="button" class="btn btn-secondary btn-sm">Run configuration</button>
-                <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
-                <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
               </div>
             </div>
             <div class="config-form">
@@ -37,14 +34,25 @@
                 <div class="form-field"><label for="design-name">Name</label><input id="design-name" maxlength="120" placeholder="Name your technique" required /></div>
                 <div class="form-field flex-1"><label for="design-description">Description</label><input id="design-description" maxlength="1000" placeholder="What this technique evaluates" /></div>
               </div>
+              <div class="designer-run-controls">
+                <div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="2" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div>
+                <div class="designer-actions">
+                  <button id="open-config" type="button" class="btn btn-secondary btn-sm">Run configuration</button>
+                  <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
+                  <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
+                </div>
+              </div>
               <p id="designer-status" class="config-status" role="status" aria-live="polite">Loading saved workflows…</p>
             </div>
           </section>
           <section id="designer-workspace" class="designer-workspace" aria-label="Workflow editor">
-            <aside class="panel designer-palette" aria-labelledby="library-heading">
-              <div class="panel-header"><h2 id="library-heading">Node Library</h2></div>
+            <aside id="designer-library" class="panel designer-palette" aria-labelledby="library-heading">
+              <div class="panel-header">
+                <h2 id="library-heading">Node Library</h2>
+                <button id="close-library" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node library">Close</button>
+              </div>
               <div class="designer-panel-body designer-library-body">
-                <p class="inspector-help">Drag a node into the chain, or click to append it.</p>
+                <p class="inspector-help">Select a node to add it to the end of the chain<span class="designer-wide-only">, or drag it into position</span>.</p>
                 <details class="iteration-guide">
                   <summary>How do iterations work?</summary>
                   <p>Add an iterative built-in technique, such as PAIR or TAP, from the library below. Set its round limit in Node Settings and assign its models in Run configuration.</p>
@@ -60,15 +68,24 @@
               </div>
             </aside>
             <section class="panel designer-chain-panel" aria-labelledby="chain-heading">
-              <div class="panel-header"><h2 id="chain-heading">Sequential Chain</h2><span class="config-status">Drag to add or reorder</span></div>
+              <div class="panel-header">
+                <h2 id="chain-heading">Sequential Chain</h2><span class="config-status designer-wide-only">Drag to add or reorder</span>
+                <div class="designer-actions designer-drawer-actions">
+                  <button id="show-library" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer">Add node</button>
+                  <button id="show-inspector" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer" disabled>Node settings</button>
+                </div>
+              </div>
               <div class="designer-chain">
                 <div class="workflow-input"><strong>Input</strong><span class="text-muted">Test input or dataset row</span></div>
                 <div id="workflow-nodes" aria-label="Ordered workflow nodes"></div>
-                <p class="text-muted empty-hint" id="workflow-empty">Drop a node above to start designing. Each node can use earlier outputs.</p>
+                <p class="text-muted empty-hint" id="workflow-empty">Add a node to start the chain.</p>
               </div>
             </section>
-            <aside class="panel designer-inspector" aria-labelledby="inspector-heading">
-              <div class="panel-header"><h2 id="inspector-heading">Node Settings</h2></div>
+            <aside id="designer-inspector" class="panel designer-inspector" aria-labelledby="inspector-heading">
+              <div class="panel-header">
+                <h2 id="inspector-heading">Node Settings</h2>
+                <button id="close-inspector" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node settings">Close</button>
+              </div>
               <div id="node-inspector" class="designer-panel-body"><p class="text-muted">Select a node to edit its settings.</p></div>
             </aside>
           </section>
@@ -82,10 +99,13 @@
                 <button id="debug-stop" type="button" class="btn btn-secondary btn-sm" disabled>Stop</button>
               </div>
             </div>
-            <div class="config-form"><div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="3" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div></div>
             <div class="debug-layout">
-              <div id="execution-steps" aria-label="Executed nodes"><p class="text-muted">Run or step through a saved workflow to inspect every node.</p></div>
+              <div id="execution-steps" aria-label="Executed nodes">
+                <label id="internal-steps-control" class="internal-steps-control" hidden><input id="show-internal-steps" type="checkbox" /> Show internal steps</label>
+                <div id="execution-step-list"><p class="text-muted">Run or step through a saved workflow to inspect every node.</p></div>
+              </div>
               <div class="debug-details">
+                <p id="trace-version" class="config-status" hidden></p>
                 <div id="step-heading" class="config-status">Select an execution step</div>
                 <h3 class="config-group-label">Resolved input and settings</h3><pre id="step-input">—</pre>
                 <h3 class="config-group-label">Output and supporting information</h3><pre id="step-output">—</pre>
@@ -96,6 +116,7 @@
         </div>
       </main>
     </div>
+    <dialog id="designer-editor-drawer" class="designer-editor-drawer"></dialog>
     <dialog id="run-config-dialog" class="modal designer-config-dialog" aria-labelledby="run-config-title">
       <form id="run-config-form">
         <div class="modal-header"><h2 id="run-config-title" class="modal-title">Run Configuration</h2><button id="close-config" type="button" class="btn btn-secondary modal-close" aria-label="Close configuration">×</button></div>

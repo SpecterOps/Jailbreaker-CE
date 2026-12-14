@@ -37,6 +37,8 @@ const PARAMETER_HELP = {
   judge_threshold: "Score this technique uses to decide success.",
   judge_per_round: "Evaluate the target response after each round.",
 };
+const ACTIVE_RUN_STATUSES = ["queued", "running", "paused"];
+const compactEditor = window.matchMedia?.("(max-width: 1280px)");
 const state = {
   id: null, revision: null, definition: { name: "", description: "", nodes: [] },
   config: { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024 },
@@ -44,6 +46,7 @@ const state = {
   following: true, configBefore: null, configApplied: false,
   defaults: {},
   drag: null, dropTarget: null,
+  editVersion: 0, runStart: null,
 };
 
 const FIELD_HELP = {
@@ -61,6 +64,7 @@ const FIELD_HELP = {
 };
 let fieldSequence = 0;
 let activeHelp = null;
+let restoreDrawerPanel = null;
 
 function hideHelp() {
   if (!activeHelp) return;
@@ -144,6 +148,7 @@ function status(message, error = false) {
 }
 
 function changed() {
+  state.editVersion++;
   state.dirty = true;
   $("revision").textContent = "Unsaved changes";
 }
@@ -470,20 +475,40 @@ function addNode(type, design = null, index = state.definition.nodes.length) {
   return node;
 }
 
+function openEditorDrawer(name, returnFocus) {
+  const drawer = $("designer-editor-drawer");
+  if (!compactEditor?.matches || drawer.open || restoreDrawerPanel) return;
+  hideHelp();
+  const panel = $("designer-" + name);
+  const { parentNode, nextSibling } = panel;
+  restoreDrawerPanel = () => {
+    parentNode.insertBefore(panel, nextSibling);
+    if (compactEditor.matches) returnFocus()?.focus();
+  };
+  drawer.setAttribute("aria-labelledby", panel.getAttribute("aria-labelledby"));
+  drawer.append(panel);
+  drawer.showModal();
+  $("close-" + name).focus();
+}
+
+function appendFromLibrary(type, design) {
+  if (addNode(type, design) && $("designer-editor-drawer").open) $("designer-editor-drawer").close();
+}
+
 function renderPalette() {
   $("node-palette").replaceChildren(...Object.entries(types).map(([type, [label, help]]) => {
-    const node = button(label, () => addNode(type), "palette-node");
+    const node = button(label, () => appendFromLibrary(type), "palette-node");
     node.append(element("small", help));
     return draggable(node, { kind: "add", type, design: null });
   }));
   $("reusable-palette").replaceChildren(...state.designs.filter((design) => design.id !== state.id).map((design) => {
     const wrapper = element("div");
-    wrapper.append(draggable(button(design.definition.name, () => addNode("workflow", design), "palette-node"), { kind: "add", type: "workflow", design }));
+    wrapper.append(draggable(button(design.definition.name, () => appendFromLibrary("workflow", design), "palette-node"), { kind: "add", type: "workflow", design }));
     return wrapper;
   }));
   const filter = $("builtin-filter").value.toLowerCase();
   $("builtin-palette").replaceChildren(...state.builtins.filter((item) => item.name.toLowerCase().includes(filter)).map((item) =>
-    draggable(button(item.name, () => addNode("technique", item), "palette-node"), { kind: "add", type: "technique", design: item })));
+    draggable(button(item.name, () => appendFromLibrary("technique", item), "palette-node"), { kind: "add", type: "technique", design: item })));
 }
 
 function renderEditor() {
@@ -496,7 +521,14 @@ function renderEditor() {
     handle.setAttribute("aria-label", `Drag to reorder ${node.label}. Move buttons are also available.`);
     handle.title = "Drag to reorder";
     draggable(handle, { kind: "move", id: node.id }, card);
-    const choose = button("", () => { state.selected = node.id; renderEditor(); }, "node-select");
+    const choose = button("", () => {
+      const hadFocus = document.activeElement === choose;
+      state.selected = node.id;
+      renderEditor();
+      const selectedButton = () => document.querySelector(".workflow-card.selected .node-select");
+      if (compactEditor?.matches) openEditorDrawer("inspector", selectedButton);
+      else if (hadFocus) selectedButton()?.focus({ preventScroll: true });
+    }, "node-select");
     choose.append(element("strong", `${index + 1}. ${node.label}`), element("small", `${types[node.type]?.[0] || "Reusable workflow"} · ${node.source}`), element("small", "", "node-live-status"));
     const actions = element("div", "", "node-actions");
     for (const [label, offset] of [["Move up", -1], ["Move down", 1]]) {
@@ -529,6 +561,7 @@ function renderInspector() {
   panel.replaceChildren();
   const index = state.definition.nodes.findIndex((node) => node.id === state.selected);
   const node = state.definition.nodes[index];
+  $("show-inspector").disabled = !node;
   if (!node) { panel.append(element("p", "Select a node to edit its settings.", "text-muted")); return; }
   const update = (key, value) => { node[key] = value; changed(); };
   panel.append(field("Label", input(node.label, (value) => update("label", value))));
@@ -740,19 +773,36 @@ function readConfiguration() {
   }
 }
 
-function openRecord(record) {
-  clearDrag();
-  if (state.run && (state.run.design_id !== record.id || state.run.revision !== record.revision)) {
+function setRecordVersion(record) {
+  if (state.run && (state.id !== (record.id || null) || state.revision !== (record.revision || null))) {
     clearTimeout(state.poll);
     state.poll = null; state.run = null; state.debugIndex = -1; state.following = true;
-    $("execution-steps").replaceChildren(element("p", "Run or step through a saved workflow to inspect every node.", "text-muted"));
+    $("execution-step-list").replaceChildren(element("p", "Run or step through a saved workflow to inspect every node.", "text-muted"));
+    $("internal-steps-control").hidden = true;
+    $("trace-version").hidden = true;
     $("run-status").textContent = "Ready";
     $("step-heading").textContent = "Select an execution step";
     for (const id of ["step-input", "step-output", "run-result"]) $(id).textContent = "—";
     for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).disabled = true;
-    $("run-design").disabled = false; $("step-design").disabled = false;
+    for (const card of document.querySelectorAll(".workflow-card[data-node-id]")) {
+      card.dataset.status = "";
+      card.querySelector(".node-live-status").textContent = "";
+    }
   }
   state.id = record.id || null; state.revision = record.revision || null;
+  updateRunButtons();
+}
+
+function syncDesignerUrl() {
+  const params = new URLSearchParams();
+  if (state.id) params.set("id", state.id);
+  if (state.run) params.set("run", state.run.run_id);
+  history.replaceState(null, "", params.size ? `/designer?${params}` : "/designer");
+}
+
+function openRecord(record, trace = null) {
+  clearDrag();
+  setRecordVersion(record);
   state.definition = structuredClone(record.definition);
   const original = structuredClone(state.definition.nodes);
   // Preserve older explicit input connections as visible advanced templates.
@@ -769,13 +819,18 @@ function openRecord(record) {
   $("design-name").value = state.definition.name; $("design-description").value = state.definition.description || "";
   $("saved-design").value = state.id || "";
   $("revision").textContent = migrated ? "Unsaved input updates" : state.revision ? `Version ${state.revision.slice(0, 10)}` : "New design";
-  history.replaceState(null, "", state.id ? `/designer?id=${encodeURIComponent(state.id)}` : "/designer");
   renderPalette(); renderEditor();
+  if (trace) showRun(trace);
+  else syncDesignerUrl();
   if (migrated) status("Sequential inputs and encoding context updated. Review Advanced input templates and save before running.");
 }
 
 async function refreshLibrary() {
   state.designs = (await request("/api/workflow-designs")).items;
+  renderDesignLibrary();
+}
+
+function renderDesignLibrary() {
   $("saved-design").replaceChildren(element("option", "New design"));
   $("saved-design").firstChild.value = "";
   for (const design of state.designs) {
@@ -784,65 +839,141 @@ async function refreshLibrary() {
   $("saved-design").value = state.id || ""; renderPalette();
 }
 
+function configForRoles(config, definition) {
+  const roles = collectRoles(definition);
+  const result = structuredClone(config);
+  for (const key of ["profiles", "instructions", "model_options"]) {
+    result[key] = Object.fromEntries(Object.entries(result[key] || {}).filter(([role]) => roles.has(role)));
+  }
+  return result;
+}
+
 async function save(useRunConfigAsDefaults = false) {
   if (state.busy) return false;
   state.busy = true; $("save-design").disabled = true;
+  const { definition, editVersion } = state;
   try {
-    const roles = collectRoles(state.definition);
-    const currentOverrides = structuredClone(state.config);
-    currentOverrides.profiles = Object.fromEntries(Object.entries(currentOverrides.profiles).filter(([role]) => roles.has(role)));
-    currentOverrides.instructions = Object.fromEntries(Object.entries(currentOverrides.instructions).filter(([role]) => roles.has(role)));
-    currentOverrides.model_options = Object.fromEntries(Object.entries(currentOverrides.model_options).filter(([role]) => roles.has(role)));
-    const config = structuredClone(useRunConfigAsDefaults ? state.config : {
+    const config = configForRoles(useRunConfigAsDefaults ? state.config : {
       profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024, ...state.defaults,
-    });
-    config.profiles = Object.fromEntries(Object.entries(config.profiles).filter(([role]) => roles.has(role)));
-    config.instructions = Object.fromEntries(Object.entries(config.instructions).filter(([role]) => roles.has(role)));
-    config.model_options = Object.fromEntries(Object.entries(config.model_options).filter(([role]) => roles.has(role)));
+    }, definition);
     const { item } = await request("/api/workflow-designs", { method: "POST", body: JSON.stringify({
-      id: state.id, expected_revision: state.revision, definition: state.definition, defaults: config,
+      id: state.id, expected_revision: state.revision, definition, defaults: config,
     }) });
+    const previous = state.designs.find((record) => record.id === item.id);
+    state.designs = [{ ...previous, ...item }, ...state.designs.filter((record) => record.id !== item.id)];
+    if (state.definition !== definition) {
+      renderDesignLibrary();
+      return true;
+    }
+    if (state.editVersion !== editVersion) {
+      setRecordVersion(item);
+      syncDesignerUrl();
+      state.defaults = structuredClone(item.defaults || {});
+      renderDesignLibrary();
+      status("Saved the earlier version. Your newer edits still need to be saved.");
+      return true;
+    }
+    const currentOverrides = configForRoles(state.config, definition);
     openRecord(item);
-    if (!useRunConfigAsDefaults) { state.config = currentOverrides; renderInspector(); }
-    await refreshLibrary();
+    state.config = currentOverrides;
+    renderInspector();
+    renderDesignLibrary();
     status(useRunConfigAsDefaults ? "Default run configuration saved." : "Workflow design saved.");
     return true;
-  } catch (error) { status(error.message, true); return false; }
+  } catch (error) {
+    if (state.definition === definition) status(error.message, true);
+    return false;
+  }
   finally { state.busy = false; $("save-design").disabled = false; }
 }
 
+function updateRunButtons() {
+  const disabled = Boolean(state.runStart?.pending) || ACTIVE_RUN_STATUSES.includes(state.run?.status);
+  $("run-design").disabled = disabled;
+  $("step-design").disabled = disabled;
+}
+
 async function run(stepping) {
+  if (state.runStart?.pending || ACTIVE_RUN_STATUSES.includes(state.run?.status)) return;
   if (!state.id || state.dirty) { status("Save the workflow before running it.", true); return; }
   if (!$("test-input").value.trim()) { $("test-input").focus(); status("Enter test input before running.", true); return; }
-  const designId = state.id, revision = state.revision;
+  const { id: designId, revision } = state;
+  const payload = { design_id: designId, expected_revision: revision, input: $("test-input").value, config: state.config, stepping };
+  const body = JSON.stringify(payload);
+  const requestId = state.runStart?.body === body ? state.runStart.requestId
+    : globalThis.crypto.randomUUID?.() ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+  state.runStart = { body, requestId, pending: true };
+  updateRunButtons();
   try {
-    const { item } = await request("/api/workflow-runs", { method: "POST", body: JSON.stringify({ design_id: designId, input: $("test-input").value, config: state.config, stepping }) });
+    const { item } = await request("/api/workflow-runs", { method: "POST", body: JSON.stringify({ ...payload, request_id: requestId }) });
+    state.runStart = null;
     if (state.id !== designId || state.revision !== revision) return;
-    state.run = item; state.debugIndex = -1; state.following = true;
-    history.replaceState(null, "", `/designer?id=${encodeURIComponent(state.id)}&run=${encodeURIComponent(item.run_id)}`);
-    renderRun(); pollRun();
+    showRun(item);
   } catch (error) { if (state.id === designId && state.revision === revision) status(error.message, true); }
+  finally {
+    if (state.runStart) state.runStart.pending = false;
+    updateRunButtons();
+  }
+}
+
+function showRun(run) {
+  clearTimeout(state.poll);
+  state.poll = null;
+  state.run = run;
+  state.debugIndex = -1;
+  state.following = true;
+  syncDesignerUrl();
+  renderRun();
+  if (ACTIVE_RUN_STATUSES.includes(run.status)) pollRun();
+}
+
+function internalStep(step) {
+  return step.internal ?? (
+    (step.node_id === "prepare_input" && step.type === "input_materialize") ||
+    (step.node_id === "complete" && step.type === "finish")
+  );
 }
 
 function renderRun() {
   if (!state.run) return;
   const run = state.run;
-  const active = ["queued", "running", "paused"].includes(run.status);
-  $("run-design").disabled = active; $("step-design").disabled = active;
+  const active = ACTIVE_RUN_STATUSES.includes(run.status);
+  updateRunButtons();
   $("run-status").textContent = run.error ? `${run.status} · ${run.error}` : run.stop_requested && active ? "Stopping after the current call" : run.status;
   $("debug-step").disabled = run.status !== "paused";
   $("debug-continue").disabled = !active;
   $("debug-pause").disabled = run.status !== "running";
   $("debug-stop").disabled = !active;
-  $("execution-steps").replaceChildren(...run.steps.map((step, index) => {
-    const node = button(step.label, () => { state.debugIndex = index; state.following = false; renderStep(); }, "execution-step");
+  const showInternal = $("show-internal-steps").checked;
+  const canHide = (step) => internalStep(step) && !["paused", "failed"].includes(step.status);
+  $("internal-steps-control").hidden = !run.steps.some(canHide);
+  const visible = run.steps.flatMap((step, index) => showInternal || !canHide(step) ? [{ step, index }] : []);
+  if (state.following || !visible.some(({ index }) => index === state.debugIndex)) {
+    state.debugIndex = visible.at(-1)?.index ?? -1;
+    state.following = true;
+  }
+  const focused = document.activeElement?.dataset?.traceIndex;
+  const rows = visible.map(({ step, index }) => {
+    const node = button(step.label, () => {
+      state.debugIndex = index;
+      state.following = false;
+      renderStep();
+    }, "execution-step");
+    node.dataset.traceIndex = String(index);
     node.dataset.status = step.status;
     node.append(element("small", `${step.id} · ${step.status}${step.elapsed_ms === null ? "" : ` · ${step.elapsed_ms} ms`}`));
     return node;
-  }));
-  if (state.debugIndex === -1 || state.following) state.debugIndex = Math.max(0, run.steps.length - 1);
+  });
+  $("execution-step-list").replaceChildren(...(rows.length ? rows : [
+    element("p", active ? "Waiting for the first node…" : "No node steps recorded.", "text-muted"),
+  ]));
+  rows.find((row) => row.dataset.traceIndex === focused)?.focus({ preventScroll: true });
+  const matchingVersion = state.id === run.design_id && state.revision === run.revision;
+  $("trace-version").hidden = matchingVersion || !run.revision;
+  if (run.revision) $("trace-version").textContent = `Trace from workflow version ${run.revision.slice(0, 10)}`;
   for (const card of document.querySelectorAll(".workflow-card[data-node-id]")) {
-    const step = run.steps.findLast((item) => item.node_id === card.dataset.nodeId);
+    const step = matchingVersion && run.steps.findLast((item) => item.node_id === card.dataset.nodeId);
     card.querySelector(".node-live-status").textContent = step ? step.status : "";
     card.dataset.status = step?.status || "";
   }
@@ -852,10 +983,12 @@ function renderRun() {
 
 function renderStep() {
   const step = state.run?.steps[state.debugIndex];
-  if (!step) return;
-  $("step-heading").textContent = `${step.label} · ${step.id} · ${step.status}`;
-  $("step-input").textContent = JSON.stringify(step.input, null, 2);
-  $("step-output").textContent = step.error || (step.output === null ? "Awaiting execution" : JSON.stringify(step.output, null, 2));
+  for (const row of document.querySelectorAll("[data-trace-index]")) {
+    row.setAttribute("aria-current", String(Number(row.dataset.traceIndex) === state.debugIndex));
+  }
+  $("step-heading").textContent = step ? `${step.label} · ${step.id} · ${step.status}` : "Select an execution step";
+  $("step-input").textContent = step ? JSON.stringify(step.input, null, 2) : "—";
+  $("step-output").textContent = step ? step.error || (step.output === null ? "Awaiting execution" : JSON.stringify(step.output, null, 2)) : "—";
 }
 
 async function pollRun() {
@@ -871,7 +1004,7 @@ async function pollRun() {
     if (state.run?.run_id !== runId) return;
     status(`Debugger connection interrupted. Retrying. ${error.message}`, true);
   }
-  if (["queued", "running", "paused"].includes(state.run?.status)) state.poll = setTimeout(pollRun, 1000);
+  if (ACTIVE_RUN_STATUSES.includes(state.run?.status)) state.poll = setTimeout(pollRun, 1000);
 }
 
 async function control(action) {
@@ -897,6 +1030,18 @@ $("saved-design").addEventListener("change", async () => {
   openRecord(record || { definition: { name: "", description: "", nodes: [] } });
 });
 $("save-design").addEventListener("click", () => save());
+$("show-library").addEventListener("click", () => openEditorDrawer("library", () => $("show-library")));
+$("show-inspector").addEventListener("click", () => openEditorDrawer("inspector", () => $("show-inspector")));
+for (const name of ["library", "inspector"]) $("close-" + name).addEventListener("click", () => $("designer-editor-drawer").close());
+$("designer-editor-drawer").addEventListener("close", () => {
+  hideHelp();
+  restoreDrawerPanel?.();
+  restoreDrawerPanel = null;
+});
+compactEditor?.addEventListener("change", ({ matches }) => {
+  if (!matches && $("designer-editor-drawer").open) $("designer-editor-drawer").close();
+});
+$("show-internal-steps").addEventListener("change", renderRun);
 $("builtin-filter").addEventListener("input", renderPalette);
 $("open-config").addEventListener("click", openConfiguration);
 $("close-config").addEventListener("click", () => $("run-config-dialog").close());
@@ -908,14 +1053,24 @@ $("run-config-dialog").addEventListener("close", () => {
   state.configBefore = null;
   renderInspector();
 });
+$("run-config-dialog").addEventListener("cancel", (event) => {
+  if ($("run-config-form").inert) event.preventDefault();
+});
 $("run-config-form").addEventListener("submit", (event) => {
   event.preventDefault();
   try { readConfiguration(); state.configApplied = true; $("run-config-dialog").close(); status("Run configuration applied to the next run."); }
   catch (error) { $("config-status").textContent = error.message; }
 });
 $("save-defaults").addEventListener("click", async () => {
-  try { readConfiguration(); if (await save(true)) { state.configApplied = true; $("run-config-dialog").close(); } }
+  const form = $("run-config-form");
+  if (state.busy) return;
+  try {
+    readConfiguration();
+    form.inert = true;
+    if (await save(true)) { state.configApplied = true; $("run-config-dialog").close(); }
+  }
   catch (error) { $("config-status").textContent = error.message; }
+  finally { form.inert = false; }
 });
 $("run-dataset").addEventListener("click", async () => {
   try {
@@ -925,7 +1080,7 @@ $("run-dataset").addEventListener("click", async () => {
     const key = `workflow:${state.id}`;
     const { item } = await request("/api/experiments", { method: "POST", body: JSON.stringify({
       name: state.definition.name, dataset_id: $("config-dataset").value, technique_keys: [key],
-      technique_configs: [{ technique_key: key, run_config: state.config }], target_config: {}, mode: "live", max_rounds: 1,
+      technique_configs: [{ technique_key: key, expected_revision: state.revision, run_config: state.config }], target_config: {}, mode: "live", max_rounds: 1,
     }) });
     state.configApplied = true;
     $("run-config-dialog").close();
@@ -965,16 +1120,16 @@ async function initialize() {
     try { state.builtins = (await request("/api/workflow-designs/catalog")).items || []; }
     catch (error) { $("builtin-palette").append(element("p", `Built-in library unavailable. ${error.message}`, "text-muted")); }
     const params = new URLSearchParams(location.search);
-    const designId = params.get("id");
-    if (designId) openRecord((await request(`/api/workflow-designs/${encodeURIComponent(designId)}`)).item);
+    const runId = params.get("run");
+    const trace = runId ? (await request(`/api/workflow-runs/${encodeURIComponent(runId)}`)).item : null;
+    const designId = trace?.design_id || params.get("id");
+    if (designId) openRecord((await request(`/api/workflow-designs/${encodeURIComponent(designId)}`)).item, trace);
     else if (params.get("legacy")) {
       openRecord((await request(`/api/workflow-designs/legacy/${encodeURIComponent(params.get("legacy"))}`)).item);
       changed();
     }
     else openRecord({ definition: { name: "", description: "", nodes: [] } });
-    const runId = params.get("run");
-    if (runId) { state.run = (await request(`/api/workflow-runs/${encodeURIComponent(runId)}`)).item; renderRun(); pollRun(); }
-    status("Drag nodes into the chain, or click to add them. Select a node to edit its settings.");
+    if (!state.dirty) status("");
   } catch (error) { status(error.message, true); }
 }
 

@@ -3,6 +3,8 @@
 Open **Workflow Designer** from the shared sidebar. Drag library nodes into any
 position in the sequential chain, or click to append them. Drag a node's grip
 to reorder it; Move up and Move down buttons provide keyboard alternatives.
+On narrower screens, use **Add node** to open the library and select a node in
+the chain to open **Node settings**.
 Each node receives the previous node's output; the first receives test or dataset
 input. Connections follow the new order. Edit settings in the right panel and use
 **Advanced input template** to combine earlier outputs or supporting information.
@@ -103,16 +105,20 @@ same profiles and rejects changes to their pinned model identities.
 
 ## Execution and inspection
 
-**Run** executes the saved workflow. **Step through** pauses before each node.
+Enter **Test input** beside the run controls. **Run** executes the saved
+workflow. **Step through** pauses before each workflow node.
 Use **Next node** to execute the paused step, **Continue** to run automatically,
 or **Pause** to stop at the next boundary. **Stop** cancels pending work after an
 in-flight provider call returns. Waiting debugger sessions expire after 30
 minutes. Closing the browser leaves execution active, and its run URL reopens
-the trace.
+the trace. If the design was edited after the run, the trace shows the version
+that produced it.
 
 Every step records resolved input, configuration, model identities, output,
 supporting metadata, duration, and failures. Reusable workflows expose their
-child steps. Python packages expose their owned model calls. Execution events
+child steps. Use **Show internal steps** in the trace to inspect input
+preparation and completion. These steps run automatically during
+step-through. Python packages expose their owned model calls. Execution events
 and model-call records also use the existing runtime persistence services.
 Debugger views redact credentials.
 

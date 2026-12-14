@@ -1,15 +1,17 @@
 import asyncio
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
 sys.path.insert(0, "backend")
 
-from app.api.designer import DesignerManager, RunControl
+from app.api.designer import DesignerManager, RunControl, WorkflowRunConflict
 from app.api.store import EvaluationStore, _restore_plan, _serialize_plan
 from app.experiment_plan_integrity import content_hash
 from app.persistence import NoopRunPersistence, NoopTechniqueRuntimePersistence
@@ -63,6 +65,57 @@ def test_model_and_language_defaults_do_not_change_the_workflow_revision():
         service.save({"id": first["id"], "expected_revision": first["revision"], "definition": graph})
 
 
+def test_stale_revision_blocks_interactive_run_and_dataset_experiment():
+    service = manager()
+    saved = service.save({"definition": definition()})
+    graph = definition()
+    graph["nodes"][0]["template"] = "Updated {{input.text}}"
+    updated = service.save({"id": saved["id"], "expected_revision": saved["revision"], "definition": graph})
+    interactive = {"design_id": saved["id"], "expected_revision": saved["revision"], "input": "Hello"}
+    dataset = {"technique_key": "workflow:" + saved["id"], "expected_revision": saved["revision"]}
+
+    with pytest.raises(WorkflowRunConflict, match="Reload"):
+        service.start(interactive)
+    with pytest.raises(WorkflowRunConflict, match="Reload"):
+        service.plan("exp-designer", dataset, max_rounds=1)
+    assert service.repository.runs == {}
+    plan = service.plan("exp-designer", {**dataset, "expected_revision": updated["revision"]}, max_rounds=1)
+    assert plan.parameters["designer"]["revision"] == updated["revision"]
+
+
+def test_concurrent_run_start_and_replay_reserve_one_worker(monkeypatch):
+    service = manager()
+    saved = service.save({"definition": definition()})
+    payload = {"design_id": saved["id"], "expected_revision": saved["revision"], "input": "Hello", "request_id": str(uuid4())}
+    launched = []
+    completed = threading.Event()
+
+    def execute(control):
+        launched.append(control.snapshot["run_id"])
+        control.finish("completed")
+        completed.set()
+
+    monkeypatch.setattr(service, "_worker", execute)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(service.start, (payload, payload))
+    assert completed.wait(timeout=2)
+    assert first["run_id"] == second["run_id"] == payload["request_id"]
+    assert first["revision"] == saved["revision"]
+    assert launched == [payload["request_id"]]
+    assert len(service.repository.runs) == 1
+
+    graph = {**definition(), "name": "Edited after running"}
+    service.save({"id": saved["id"], "expected_revision": saved["revision"], "definition": graph})
+    restarted = manager()
+    restarted.repository = service.repository
+    replay = restarted.start(payload)
+    assert replay["run_id"] == first["run_id"]
+    assert replay["status"] == "completed"
+    assert restarted.controls == {}
+    with pytest.raises(WorkflowRunConflict, match="different settings"):
+        restarted.start({**payload, "input": "Different input"})
+
+
 def test_sequential_validation_rejects_forward_references_and_bad_dictionary():
     graph = definition()
     graph["nodes"][0]["source"] = "encoded.text"
@@ -89,7 +142,7 @@ def test_pause_executes_one_node_and_rejects_replayed_step_commands():
     safe = SimpleNamespace(redact_mapping=lambda value: value, redact_text=lambda value: value)
     context = SimpleNamespace(redaction=safe, spec=SimpleNamespace(model_role_bindings={}), scope_id=None)
     state = SimpleNamespace(values={"inputs": {"text": "Hello"}})
-    step = SimpleNamespace(id="prepare_input", type="input_materialize", options={})
+    step = SimpleNamespace(id="compose", type="designer_step", options={})
     reached = threading.Event()
 
     def execute():
@@ -113,6 +166,44 @@ def test_pause_executes_one_node_and_rejects_replayed_step_commands():
             control.cancelled = True
             control.condition.notify_all()
         worker.join(timeout=2)
+
+
+def test_step_through_pauses_on_the_designed_node_and_records_internal_steps(monkeypatch):
+    service = manager()
+    graph = definition()
+    graph["nodes"] = graph["nodes"][:1]
+    saved = service.save({"definition": graph})
+    worker = service._worker
+    finished = threading.Event()
+
+    def execute(control):
+        try:
+            worker(control)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(service, "_worker", execute)
+    run = service.start({"design_id": saved["id"], "input": "Hello", "stepping": True})
+    control = service.controls[run["run_id"]]
+    try:
+        with control.condition:
+            assert control.condition.wait_for(lambda: control.snapshot["status"] == "paused", timeout=2)
+            before = deepcopy(control.snapshot)
+        assert [(step["node_id"], step["status"]) for step in before["steps"]] == [
+            ("prepare_input", "completed"), ("compose", "paused"),
+        ]
+        service.command(run["run_id"], "step", before["pause_id"])
+        assert finished.wait(timeout=2)
+        after = service.get_run(run["run_id"])
+        assert after["status"] == "completed"
+        assert [(step["node_id"], step["internal"]) for step in after["steps"]] == [
+            ("prepare_input", True), ("compose", False), ("complete", True),
+        ]
+    finally:
+        with control.condition:
+            if control.snapshot["status"] in {"queued", "running", "paused"}:
+                control.command("stop")
+        assert finished.wait(timeout=2)
 
 
 def test_modern_runtime_records_each_transformation_without_provider_calls():

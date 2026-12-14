@@ -55,6 +55,7 @@ function designer(fetchOverride = null) {
   };
   const writes = [];
   const records = [];
+  const urls = [];
   const fetch = async (path, options) => {
     if (options?.method === "POST") {
       const payload = JSON.parse(options.body);
@@ -69,7 +70,7 @@ function designer(fetchOverride = null) {
   const load = new Function("document", "window", "history", "fetch", "structuredClone",
     source.replace(/^import .+;\r?$/gm, "").replace(/initialize\(\);\s*$/, "") + "\nreturn { state, openRecord, addNode, collectRoles, references, save, moveNode, renderPalette, renderInspector, pollRun, control, run };",
   );
-  return { ...load(document, { addEventListener() {} }, { replaceState() {} }, fetchOverride || fetch, structuredClone), writes, elements };
+  return { ...load(document, { addEventListener() {} }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone), writes, elements, urls };
 }
 
 test("switching designs detaches the old debugger and ignores its pending polling response", async () => {
@@ -91,7 +92,8 @@ test("switching designs detaches the old debugger and ignores its pending pollin
 test("a pending control response cannot restore a debugger after switching designs", async () => {
   let complete;
   const editor = designer(() => new Promise((resolve) => { complete = resolve; }));
-  editor.state.run = { run_id: "old-run", design_id: "old-design", revision: "old-version", status: "paused", pause_id: "pause" };
+  editor.openRecord({ id: "old-design", revision: "old-version", definition: { name: "Old", nodes: [] } });
+  editor.state.run = { run_id: "old-run", design_id: "old-design", revision: "old-version", status: "paused", pause_id: "pause", steps: [] };
   const pending = editor.control("step");
   editor.openRecord({ definition: { name: "New", nodes: [] } });
   complete({ ok: true, json: async () => ({ item: { run_id: "old-run", status: "running", steps: [] } }) });
@@ -111,6 +113,74 @@ test("a pending run creation cannot attach the previous design's execution", asy
   await pending;
   assert.equal(editor.state.run, null);
   assert.equal(editor.state.id, "new-design");
+});
+
+test("run starts are guarded and retry the same request if the response is lost", async () => {
+  const requests = [];
+  const editor = designer((path, options) => {
+    if (options?.method !== "POST") {
+      return Promise.resolve({ ok: true, json: async () => ({ item: { run_id: "run", status: "completed", steps: [] } }) });
+    }
+    return new Promise((resolve, reject) => requests.push({ path, payload: JSON.parse(options.body), resolve, reject }));
+  });
+  editor.openRecord({ id: "saved-design", revision: "shown-version", definition: { name: "Text", nodes: [] } });
+  const input = new Element("textarea");
+  input.value = "Hello";
+  editor.elements.set("test-input", input);
+
+  const first = editor.run(false);
+  await editor.run(false);
+  await editor.run(true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, "/api/workflow-runs");
+  assert.equal(requests[0].payload.expected_revision, "shown-version");
+  assert.ok(requests[0].payload.request_id);
+  assert.equal(editor.elements.get("run-design").disabled, true);
+  assert.equal(editor.elements.get("step-design").disabled, true);
+
+  requests[0].reject(new Error("Connection interrupted"));
+  await first;
+  assert.equal(editor.elements.get("run-design").disabled, false);
+  assert.equal(editor.elements.get("step-design").disabled, false);
+  const retry = editor.run(false);
+  assert.deepEqual(requests[1].payload, requests[0].payload);
+  requests[1].resolve({ ok: true, json: async () => ({ item: { run_id: "run", status: "completed", steps: [] } }) });
+  await retry;
+
+  const newRun = editor.run(false);
+  assert.notEqual(requests[2].payload.request_id, requests[0].payload.request_id);
+  requests[2].resolve({ ok: true, json: async () => ({ item: { run_id: "run", status: "completed", steps: [] } }) });
+  await newRun;
+});
+
+test("reopening an older trace keeps its URL and defaults to authored steps", () => {
+  const editor = designer();
+  const step = (node_id, type, internal, status = "completed") => ({
+    node_id, id: node_id + ":1", label: node_id, type, internal, status, input: {}, output: {}, elapsed_ms: 0,
+  });
+  editor.openRecord({ id: "design", revision: "current-version", definition: { name: "Current", nodes: [] } }, {
+    run_id: "saved-run", design_id: "design", revision: "older-version", status: "completed",
+    steps: [
+      step("prepare_input", "input_materialize"),
+      step("compose", "text", false),
+      step("complete", "finish", true),
+    ],
+  });
+  assert.equal(editor.urls.at(-1), "/designer?id=design&run=saved-run");
+  assert.equal(editor.elements.get("trace-version").hidden, false);
+  assert.match(editor.elements.get("trace-version").textContent, /older-vers/);
+  assert.deepEqual(editor.elements.get("execution-step-list").children.map((row) => row.textContent), ["compose"]);
+  assert.match(editor.elements.get("step-heading").textContent, /compose/);
+
+  const showInternal = editor.elements.get("show-internal-steps");
+  showInternal.checked = true;
+  showInternal.dispatch("change", {});
+  assert.deepEqual(editor.elements.get("execution-step-list").children.map((row) => row.textContent), ["prepare_input", "compose", "complete"]);
+
+  editor.state.run.steps[2].status = "failed";
+  showInternal.checked = false;
+  showInternal.dispatch("change", {});
+  assert.deepEqual(editor.elements.get("execution-step-list").children.map((row) => row.textContent), ["compose", "complete"]);
 });
 
 test("sequential connections expose previous text and encoding metadata", () => {
@@ -392,6 +462,55 @@ test("ordinary design saves preserve defaults and keep temporary run overrides",
   assert.equal(editor.state.config.profiles.generator, "temporary-profile");
   assert.equal(await editor.save(true), true);
   assert.equal(editor.writes[1].defaults.profiles.generator, "temporary-profile");
+});
+
+test("a save acknowledgement keeps newer edits and bases the next save on the acknowledged revision", async () => {
+  const requests = [];
+  const editor = designer((_path, options) => new Promise((resolve) => {
+    requests.push({ payload: JSON.parse(options.body), resolve });
+  }));
+  editor.openRecord({ definition: { name: "Earlier draft", nodes: [] } });
+  editor.addNode("text");
+  const first = editor.save();
+  const name = editor.elements.get("design-name");
+  name.value = "Newer draft";
+  name.dispatch("input", {});
+  editor.addNode("text");
+  requests[0].resolve({ ok: true, json: async () => ({
+    item: { id: "saved-id", revision: "saved-version", definition: requests[0].payload.definition },
+  }) });
+  assert.equal(await first, true);
+  assert.equal(name.value, "Newer draft");
+  assert.equal(editor.state.definition.nodes.length, 2);
+  assert.equal(editor.state.dirty, true);
+  assert.equal(editor.state.id, "saved-id");
+  assert.equal(editor.state.revision, "saved-version");
+
+  const second = editor.save();
+  assert.equal(requests[1].payload.expected_revision, "saved-version");
+  assert.equal(requests[1].payload.definition.nodes.length, 2);
+  assert.equal(requests[1].payload.definition.name, "Newer draft");
+  requests[1].resolve({ ok: true, json: async () => ({
+    item: { id: "saved-id", revision: "next-version", definition: requests[1].payload.definition },
+  }) });
+  assert.equal(await second, true);
+  assert.equal(editor.state.dirty, false);
+});
+
+test("a save acknowledgement updates the library after switching designs", async () => {
+  let acknowledge;
+  const editor = designer(() => new Promise((resolve) => { acknowledge = resolve; }));
+  editor.openRecord({ definition: { name: "First", nodes: [] } });
+  editor.addNode("text");
+  const saving = editor.save();
+  editor.openRecord({ id: "second", revision: "second-version", definition: { name: "Second", nodes: [] } });
+  acknowledge({ ok: true, json: async () => ({
+    item: { id: "first", revision: "first-version", definition: { name: "First", nodes: [] } },
+  }) });
+  assert.equal(await saving, true);
+  assert.equal(editor.state.id, "second");
+  assert.equal(editor.state.definition.name, "Second");
+  assert.equal(editor.state.designs[0].id, "first");
 });
 
 test("removing a model role also removes its stale runtime selection on save", async () => {

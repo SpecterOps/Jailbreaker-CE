@@ -36,6 +36,10 @@ ACTIVE_STATUSES = {"queued", "running", "paused"}
 log = logging.getLogger("api.designer")
 
 
+class WorkflowRunConflict(ValueError):
+    pass
+
+
 class ObservedClient:
     """Expose owned calls inside Python packages to the same step debugger."""
 
@@ -69,7 +73,7 @@ class ObservedClient:
 
 
 class RunControl:
-    def __init__(self, repository, snapshot, *, stepping=False):
+    def __init__(self, repository, snapshot, *, stepping=False, reserved=False):
         self.repository = repository
         self.snapshot = snapshot
         self.condition = threading.Condition(threading.RLock())
@@ -79,7 +83,8 @@ class RunControl:
         self.contexts = []
         self.step_started = {}
         self.open_entries = {}
-        self.repository.save_run(snapshot)
+        if not reserved:
+            self.repository.save_run(snapshot)
 
     def flush(self):
         self.repository.save_run(deepcopy(self.snapshot))
@@ -101,7 +106,7 @@ class RunControl:
             self.open_entries.clear()
             self.step_started.clear()
 
-    def observe(self, path):
+    def observe(self, path, *, designer_workflow=False):
         def observer(phase, step, state, context, result):
             node_key = path + step.id
             with self.condition:
@@ -110,6 +115,8 @@ class RunControl:
                         raise CancellationError("Run stopped.")
                     if len(self.snapshot["steps"]) >= 1000:
                         raise ValueError("A debug run may contain at most 1000 node executions.")
+                    internal = designer_workflow and step.type in {"input_materialize", "finish"}
+                    pause_before = self.stepping and not internal
                     node = step.options.get("node", {})
                     resolved_input = plain_json(state.values)
                     if node:
@@ -120,7 +127,7 @@ class RunControl:
                     entry = {
                         "id": key, "node_id": node_key, "scope": context.scope_id,
                         "label": node.get("label", step.id), "type": node.get("type", step.type),
-                        "status": "paused" if self.stepping else "running",
+                        "status": "paused" if pause_before else "running", "internal": internal,
                         "input": plain_json(context.redaction.redact_mapping({
                             "value": plain_json(resolved_input), "settings": plain_json(step.options),
                             "models": {role: {"profile_id": binding.profile_id, "provider": binding.provider, "model": binding.model} for role, binding in context.spec.model_role_bindings.items()},
@@ -132,7 +139,7 @@ class RunControl:
                     self.open_entries.setdefault((id(state), step.id), []).append(entry)
                     if not any(existing is context for existing in self.contexts):
                         self.contexts.append(context)
-                    if self.stepping:
+                    if pause_before:
                         self.snapshot["status"] = "paused"
                         self.snapshot["pause_id"] = str(uuid4())
                         self.flush()
@@ -353,8 +360,10 @@ class DesignerManager:
             profiles[role] = {key: profile[key] for key in ("profile_id", "provider", "model", "base_url")}
         return profiles
 
-    def prepare(self, design_id, overrides=None):
+    def prepare(self, design_id, overrides=None, *, expected_revision=None):
         record = self.repository.get_design(design_id)
+        if expected_revision is not None and expected_revision != record["revision"]:
+            raise WorkflowRunConflict("This workflow changed since you opened it. Reload it before starting a run.")
         if overrides is not None and not isinstance(overrides, dict):
             raise ValueError("Run configuration must be an object.")
         merged = deepcopy(record["defaults"])
@@ -373,26 +382,60 @@ class DesignerManager:
         return {**record, "config": config, "bindings": self.bindings(record["definition"], config)}
 
     def start(self, payload):
-        prepared = self.prepare(payload.get("design_id"), payload.get("config", {}))
         value = payload.get("input", "")
         if not isinstance(value, str) or not value.strip() or len(value) > 100000:
             raise ValueError("Enter between 1 and 100000 characters of test input.")
         stepping = payload.get("stepping", False)
         if type(stepping) is not bool:
             raise ValueError("stepping must be a boolean.")
-        snapshot = {
-            "run_id": str(uuid4()), "design_id": prepared["id"], "revision": prepared["revision"],
-            "definition": prepared["definition"], "config": prepared["config"], "bindings": prepared["bindings"],
-            "status": "queued", "input": value, "steps": [], "result": None, "error": None,
-        }
+        design_id = payload.get("design_id")
+        expected_revision = payload.get("expected_revision")
+        config = payload.get("config", {})
+        request_id = payload.get("request_id")
+        run_id = str(uuid4())
+        if request_id is not None:
+            try:
+                run_id = str(UUID(request_id))
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("Invalid workflow run request ID.") from None
+        fingerprint = content_hash({
+            "design_id": design_id, "expected_revision": expected_revision,
+            "config": config, "input": value, "stepping": stepping,
+        })
+
+        def replay(snapshot):
+            if snapshot.get("request_fingerprint") != fingerprint:
+                raise WorkflowRunConflict("This workflow run request ID is already used with different settings.")
+            return snapshot
+
         with self.lock:
+            if request_id is not None:
+                try:
+                    previous = self.repository.get_run(run_id)
+                except KeyError:
+                    pass
+                else:
+                    return replay(previous)
             if sum(control.snapshot["status"] in ACTIVE_STATUSES for control in self.controls.values()) >= 8:
                 raise ValueError("At most eight workflow runs can be active. Stop a run before starting another.")
-            control = RunControl(self.repository, snapshot, stepping=stepping)
-            self.controls[snapshot["run_id"]] = control
+            prepared = self.prepare(design_id, config, expected_revision=expected_revision)
+            snapshot = {
+                "run_id": run_id, "design_id": prepared["id"], "revision": prepared["revision"],
+                "definition": prepared["definition"], "config": prepared["config"], "bindings": prepared["bindings"],
+                "status": "queued", "input": value, "steps": [], "result": None, "error": None,
+                "request_fingerprint": fingerprint,
+            }
+            if not self.repository.create_run(snapshot):
+                return replay(self.repository.get_run(run_id))
+            control = RunControl(self.repository, snapshot, stepping=stepping, reserved=True)
+            self.controls[run_id] = control
         worker = threading.Thread(target=self._worker, args=(control,), daemon=True)
-        worker.start()
-        return self.get_run(snapshot["run_id"])
+        try:
+            worker.start()
+        except RuntimeError as error:
+            control.finish("failed", error=error)
+            raise
+        return self.get_run(run_id)
 
     def _worker(self, control):
         snapshot = control.snapshot
@@ -497,7 +540,9 @@ class DesignerManager:
             request=request, definition=registered.definition, loaded_package=registered.package,
             target_surface=registered.definition.target_surfaces[0] if registered.definition.target_surfaces else "text",
         )
-        context = replace(context, step_observer=controller.observe(path))
+        context = replace(context, step_observer=controller.observe(
+            path, designer_workflow=registered.definition.identity.id.startswith("workflow:"),
+        ))
         for client in clients.values():
             if isinstance(client, ObservedClient):
                 client.context = context
@@ -616,12 +661,14 @@ class DesignerManager:
         from app.api.models import ExperimentTechniqueConfig
         from app.experiment_plan_integrity import technique_config_id
 
-        if set(requested) - {"technique_key", "technique_id", "run_config", "active", "technique_config_id"}:
+        if set(requested) - {"technique_key", "technique_id", "run_config", "expected_revision", "active", "technique_config_id"}:
             raise ValueError("Workflow experiment settings support run_config overrides and a saved technique key.")
         if requested.get("active") is False:
             raise ValueError("The requested workflow configuration is inactive.")
         key = str(requested.get("technique_key") or requested.get("technique_id"))
-        prepared = self.prepare(key.removeprefix("workflow:"), requested.get("run_config", {}))
+        prepared = self.prepare(
+            key.removeprefix("workflow:"), requested.get("run_config", {}), expected_revision=requested.get("expected_revision"),
+        )
         prepared.pop("defaults", None)
         registered = compile_design(prepared["id"], prepared["definition"]).registered
         roles = {
@@ -704,6 +751,8 @@ def handle_designer_request(handler, store, method, route):
             handler._send_json({"error": "Workflow route not found."}, status=HTTPStatus.NOT_FOUND)
     except KeyError:
         handler._send_json({"error": "Workflow or run not found."}, status=HTTPStatus.NOT_FOUND)
+    except WorkflowRunConflict as error:
+        handler._send_json({"error": str(error)}, status=HTTPStatus.CONFLICT)
     except (ValueError, SchemaError, ValidationError) as error:
         handler._send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
     except Exception:
