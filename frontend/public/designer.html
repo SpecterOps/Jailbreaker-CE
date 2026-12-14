@@ -37,7 +37,6 @@
               <div class="designer-run-controls">
                 <div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="2" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div>
                 <div class="designer-actions">
-                  <button id="open-config" type="button" class="btn btn-secondary btn-sm">Run configuration</button>
                   <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
                   <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
                 </div>
@@ -46,7 +45,7 @@
             </div>
           </section>
           <section id="designer-workspace" class="designer-workspace" aria-label="Workflow editor">
-            <aside id="designer-library" class="panel designer-palette" aria-labelledby="library-heading">
+            <aside id="designer-library" class="panel designer-side-panel designer-palette" aria-labelledby="library-heading">
               <div class="panel-header">
                 <h2 id="library-heading">Node Library</h2>
                 <button id="close-library" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node library">Close</button>
@@ -55,7 +54,7 @@
                 <p class="inspector-help">Select a node to add it to the end of the chain<span class="designer-wide-only">, or drag it into position</span>.</p>
                 <details class="iteration-guide">
                   <summary>How do iterations work?</summary>
-                  <p>Add an iterative built-in technique, such as PAIR or TAP, from the library below. Set its round limit in Node Settings and assign its models in Run configuration.</p>
+                  <p>Add an iterative built-in technique, such as PAIR or TAP, from the library below. Set its round limit in Node Settings and assign its models in Full run configuration.</p>
                   <p>Each such block runs its own feedback loop. This chain editor does not yet have an editable Repeat/Until block for building a custom loop.</p>
                 </details>
                 <div class="config-group"><h3 class="config-group-label">Services</h3><div id="node-palette"></div></div>
@@ -69,10 +68,14 @@
             </aside>
             <section class="panel designer-chain-panel" aria-labelledby="chain-heading">
               <div class="panel-header">
-                <h2 id="chain-heading">Sequential Chain</h2><span class="config-status designer-wide-only">Drag to add or reorder</span>
-                <div class="designer-actions designer-drawer-actions">
-                  <button id="show-library" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer">Add node</button>
-                  <button id="show-inspector" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer" disabled>Node settings</button>
+                <h2 id="chain-heading">Sequential Chain</h2>
+                <div class="designer-actions designer-chain-actions">
+                  <span class="config-status designer-wide-only">Drag to add or reorder</span>
+                  <div class="designer-actions designer-drawer-actions">
+                    <button id="show-library" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer">Add node</button>
+                    <button id="show-inspector" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="designer-editor-drawer">Node settings</button>
+                  </div>
+                  <button id="clear-chain" type="button" class="btn btn-secondary btn-sm" aria-label="Clear all nodes from the chain" disabled>Clear all</button>
                 </div>
               </div>
               <div class="designer-chain">
@@ -81,10 +84,13 @@
                 <p class="text-muted empty-hint" id="workflow-empty">Add a node to start the chain.</p>
               </div>
             </section>
-            <aside id="designer-inspector" class="panel designer-inspector" aria-labelledby="inspector-heading">
+            <aside id="designer-inspector" class="panel designer-side-panel designer-inspector" aria-labelledby="inspector-heading">
               <div class="panel-header">
                 <h2 id="inspector-heading">Node Settings</h2>
-                <button id="close-inspector" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node settings">Close</button>
+                <div class="designer-actions">
+                  <button id="open-config" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="run-config-dialog">Full run configuration</button>
+                  <button id="close-inspector" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node settings">Close</button>
+                </div>
               </div>
               <div id="node-inspector" class="designer-panel-body"><p class="text-muted">Select a node to edit its settings.</p></div>
             </aside>
@@ -107,6 +113,9 @@
               <div class="debug-details">
                 <p id="trace-version" class="config-status" hidden></p>
                 <div id="step-heading" class="config-status">Select an execution step</div>
+                <section id="step-model-request" aria-labelledby="step-model-heading" hidden>
+                  <h3 id="step-model-heading" class="config-group-label">Model request</h3><pre id="step-model-input">—</pre>
+                </section>
                 <h3 class="config-group-label">Resolved input and settings</h3><pre id="step-input">—</pre>
                 <h3 class="config-group-label">Output and supporting information</h3><pre id="step-output">—</pre>
                 <h3 class="config-group-label">Run result</h3><pre id="run-result">—</pre>
@@ -117,9 +126,57 @@
       </main>
     </div>
     <dialog id="designer-editor-drawer" class="designer-editor-drawer"></dialog>
+    <dialog id="designer-model-profile-dialog" class="modal designer-config-dialog designer-model-dialog" aria-labelledby="new-model-title">
+      <form id="new-model-form" class="designer-guide-layout">
+        <div class="modal-header">
+          <h2 id="new-model-title" class="modal-title">Add model profile</h2>
+          <button id="close-new-model" type="button" class="btn btn-secondary modal-close" aria-label="Close add model profile">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="new-model-vault" class="designer-model-vault" hidden>
+            <p class="inspector-help">Create or unlock the vault to save this profile.</p>
+            <button id="open-new-model-vault" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog">Open vault</button>
+          </div>
+          <div id="new-model-fields" class="profile-editor-grid">
+            <div class="form-field">
+              <label for="new-model-name">Profile name</label>
+              <input id="new-model-name" type="text" placeholder="e.g. Local model" required autofocus />
+            </div>
+            <div class="form-field">
+              <label for="new-model-provider">Provider</label>
+              <input id="new-model-provider" type="text" placeholder="openai, local, anthropic" />
+            </div>
+            <div class="form-field">
+              <label for="new-model-id">Model</label>
+              <input id="new-model-id" type="text" placeholder="e.g. gpt-4o-mini" required />
+            </div>
+            <div class="form-field">
+              <label for="new-model-base-url">Base URL</label>
+              <input id="new-model-base-url" type="url" placeholder="https://api.openai.com/v1" required />
+            </div>
+            <div id="new-model-key-field" class="form-field profile-editor-key-field">
+              <label for="new-model-api-key">API key</label>
+              <input id="new-model-api-key" type="password" autocomplete="off" placeholder="Enter API key" required />
+            </div>
+            <label class="toggle-label profile-editor-local-toggle"><input id="new-model-local" type="checkbox" /> Local/no-key profile</label>
+            <div class="form-field profile-editor-system-prompt">
+              <label for="new-model-instructions">Role instructions (optional)</label>
+              <textarea id="new-model-instructions" rows="3" maxlength="20000" aria-describedby="new-model-instructions-hint"></textarea>
+              <span id="new-model-instructions-hint" class="field-hint">Used by this workflow role for the next run. Save as defaults in Node Settings to reuse them.</span>
+            </div>
+          </div>
+          <p id="new-model-error" class="config-status designer-model-error" role="alert"></p>
+        </div>
+        <div class="modal-actions designer-dialog-actions">
+          <button id="cancel-new-model" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="save-new-model" type="submit" class="btn btn-primary" disabled>Save profile</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="designer-vault-modal" class="designer-vault-modal" aria-labelledby="vault-dialog-title"></dialog>
     <dialog id="run-config-dialog" class="modal designer-config-dialog" aria-labelledby="run-config-title">
       <form id="run-config-form">
-        <div class="modal-header"><h2 id="run-config-title" class="modal-title">Run Configuration</h2><button id="close-config" type="button" class="btn btn-secondary modal-close" aria-label="Close configuration">×</button></div>
+        <div class="modal-header"><h2 id="run-config-title" class="modal-title">Full run configuration</h2><button id="close-config" type="button" class="btn btn-secondary modal-close" aria-label="Close configuration">×</button></div>
         <div class="modal-body">
           <p class="inspector-help">Assign saved model profiles to roles. Run settings can change while the workflow keeps its version.</p>
           <div id="config-profiles"></div><div id="config-languages"></div><div id="config-dictionaries"></div>

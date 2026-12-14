@@ -6,9 +6,14 @@ import {
 } from "./components/conversation-evidence.js";
 import {
   CONFIGURE_NEW_VALUE,
+  DEFAULT_TARGET_BASE_URL,
+  LOCAL_PROFILE_BASE_URL,
   fillProfileSelect,
   hasSecretConfigKeys,
+  providerFromBaseUrl,
+  readProfileEditor,
   stripSecretConfigKeys,
+  syncProfileEditorLocalFields,
 } from "./components/profile-config.js";
 import {
   configuredJudgePolicy,
@@ -23,8 +28,6 @@ const API_BASE_URL = (() => {
 })();
 
 const STORAGE_KEY = "jailbreaker_target_config";
-const DEFAULT_TARGET_BASE_URL = "https://api.openai.com/v1";
-const LOCAL_PROFILE_BASE_URL = "http://localhost:1234/v1";
 const JUDGE_TARGET_VALUE = "__judge_target__";
 const JUDGE_ATTACKER_VALUE = "__judge_attacker__";
 
@@ -587,17 +590,10 @@ function renderProfileEditor() {
 
 function syncProfileEditorLocalState() {
   if (!el.profileEditorLocal || !el.profileEditorApiKey) return;
-  const isLocal = el.profileEditorLocal.checked;
-  if (el.profileEditorKeyField) el.profileEditorKeyField.hidden = isLocal;
-  if (isLocal) {
-    const baseUrl = el.profileEditorBaseUrl.value.trim();
-    const provider = el.profileEditorProvider.value.trim().toLowerCase();
-    el.profileEditorApiKey.value = "lm-studio";
-    if (!baseUrl || baseUrl === DEFAULT_TARGET_BASE_URL) el.profileEditorBaseUrl.value = LOCAL_PROFILE_BASE_URL;
-    if (!provider || provider === providerFromBaseUrl(DEFAULT_TARGET_BASE_URL)) el.profileEditorProvider.value = "local";
-  } else if (el.profileEditorApiKey.value === "lm-studio") {
-    el.profileEditorApiKey.value = "";
-  }
+  syncProfileEditorLocalFields({
+    local: el.profileEditorLocal, keyField: el.profileEditorKeyField, apiKey: el.profileEditorApiKey,
+    baseUrl: el.profileEditorBaseUrl, provider: el.profileEditorProvider,
+  });
 }
 
 async function saveProfileFromForm(purpose) {
@@ -661,14 +657,11 @@ function readProfileFormValues(purpose) {
   const fields = roleBackingFields(purpose);
   const usingSharedEditor = el.profileEditor && state.profileEditorRole === purpose;
   if (usingSharedEditor) {
-    const baseUrl = el.profileEditorBaseUrl.value.trim();
     return {
-      name: el.profileEditorName.value.trim() || `${PROFILE_ROLE_LABELS[purpose]} profile`,
-      provider: el.profileEditorProvider.value.trim() || providerFromBaseUrl(baseUrl),
-      base_url: baseUrl,
-      model: el.profileEditorModel.value.trim(),
-      scope: "all",
-      api_key: el.profileEditorLocal.checked ? "lm-studio" : el.profileEditorApiKey.value.trim(),
+      ...readProfileEditor({
+        name: el.profileEditorName, provider: el.profileEditorProvider, baseUrl: el.profileEditorBaseUrl,
+        model: el.profileEditorModel, local: el.profileEditorLocal, apiKey: el.profileEditorApiKey,
+      }, `${PROFILE_ROLE_LABELS[purpose]} profile`),
       ...(state.profileEditorProfileId ? { profile_id: state.profileEditorProfileId } : {}),
     };
   }
@@ -683,13 +676,6 @@ function readProfileFormValues(purpose) {
     api_key: fields.local.checked ? "lm-studio" : fields.key.value.trim(),
     ...(profileId ? { profile_id: profileId } : {}),
   };
-}
-
-function providerFromBaseUrl(baseUrl) {
-  const value = String(baseUrl || "").toLowerCase();
-  if (value.includes("openai.com")) return "openai";
-  if (value.includes("localhost") || value.includes("127.0.0.1")) return "local";
-  return "";
 }
 
 // ---------------------------------------------------------------------------

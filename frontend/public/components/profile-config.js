@@ -1,4 +1,6 @@
 export const CONFIGURE_NEW_VALUE = "__configure_new__";
+export const DEFAULT_TARGET_BASE_URL = "https://api.openai.com/v1";
+export const LOCAL_PROFILE_BASE_URL = "http://localhost:1234/v1";
 
 const SECRET_CONFIG_KEYS = ["api_key", "attacker_api_key", "judge_api_key"];
 
@@ -49,6 +51,38 @@ export function stripSecretConfigKeys(config) {
 
 export function hasSecretConfigKeys(config) {
   return SECRET_CONFIG_KEYS.some((key) => Object.prototype.hasOwnProperty.call(config || {}, key));
+}
+
+export function providerFromBaseUrl(baseUrl) {
+  const value = String(baseUrl || "").toLowerCase();
+  if (value.includes("openai.com")) return "openai";
+  if (value.includes("localhost") || value.includes("127.0.0.1")) return "local";
+  return "";
+}
+
+export function readProfileEditor({ name, provider, baseUrl, model, local, apiKey }, fallbackName = "") {
+  const url = baseUrl.value.trim();
+  return {
+    name: name.value.trim() || fallbackName,
+    provider: provider.value.trim() || providerFromBaseUrl(url),
+    base_url: url,
+    model: model.value.trim(),
+    scope: "all",
+    api_key: local.checked ? "lm-studio" : apiKey.value.trim(),
+  };
+}
+
+export function syncProfileEditorLocalFields({ local, keyField, apiKey, baseUrl, provider }) {
+  if (keyField) keyField.hidden = local.checked;
+  if (local.checked) {
+    const url = baseUrl.value.trim();
+    const providerName = provider.value.trim().toLowerCase();
+    apiKey.value = "lm-studio";
+    if (!url || url === DEFAULT_TARGET_BASE_URL) baseUrl.value = LOCAL_PROFILE_BASE_URL;
+    if (!providerName || providerName === "openai") provider.value = "local";
+  } else if (apiKey.value === "lm-studio") {
+    apiKey.value = "";
+  }
 }
 
 function createSelectOption(value, label) {

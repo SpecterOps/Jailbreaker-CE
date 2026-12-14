@@ -1,6 +1,6 @@
 const DEFAULT_VAULT = { exists: false, unlocked: false, profiles: [] };
 
-export function mountVaultControl(root, { fetchJson, onChange = () => {}, documentRef = document } = {}) {
+export function mountVaultControl(root, { fetchJson, onChange = () => {}, documentRef = document, modal = null } = {}) {
   if (!root) {
     return { open() {}, refresh() {}, getState: () => ({ ...DEFAULT_VAULT }) };
   }
@@ -16,8 +16,9 @@ export function mountVaultControl(root, { fetchJson, onChange = () => {}, docume
     error: "",
     requestVersion: 0,
   };
-  const dialogHost = documentRef.body || root;
+  const dialogHost = modal || documentRef.body || root;
   let dialogOverlay = null;
+  let returnFocus = null;
 
   async function refresh() {
     const wasLoaded = state.loaded;
@@ -41,7 +42,8 @@ export function mountVaultControl(root, { fetchJson, onChange = () => {}, docume
     return state.vault;
   }
 
-  function open(message = "") {
+  function open(message = "", options = {}) {
+    returnFocus = options.returnFocus;
     state.open = true;
     state.message = message;
     state.error = "";
@@ -110,8 +112,11 @@ export function mountVaultControl(root, { fetchJson, onChange = () => {}, docume
     removeDialogOverlay();
     root.replaceChildren(renderVaultButton(documentRef, state, open));
     if (state.open) {
-      dialogOverlay = renderVaultDialog(documentRef, state, { close, createVault, unlockVault, lockVault });
+      dialogOverlay = renderVaultDialog(documentRef, state, { close, createVault, unlockVault, lockVault }, Boolean(modal));
       dialogHost.append(dialogOverlay);
+      if (modal && !modal.open) modal.showModal();
+    } else if (modal?.open) {
+      modal.close();
     }
     focusAfterRender(focusTarget);
   }
@@ -125,7 +130,8 @@ export function mountVaultControl(root, { fetchJson, onChange = () => {}, docume
   function focusAfterRender(target) {
     let next = null;
     if (target === "button") {
-      next = root.querySelector(".vault-sidebar-button");
+      next = returnFocus?.() || root.querySelector(".vault-sidebar-button");
+      returnFocus = null;
     }
     if (target === "first-input") {
       next = dialogOverlay?.querySelector(".vault-dialog input") || dialogOverlay?.querySelector(".vault-dialog button");
@@ -138,6 +144,10 @@ export function mountVaultControl(root, { fetchJson, onChange = () => {}, docume
     }
   }
 
+  modal?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
   render();
   refresh();
 
@@ -180,21 +190,26 @@ function renderVaultIcon(documentRef, vault) {
   return icon;
 }
 
-function renderVaultDialog(documentRef, state, actions) {
+function renderVaultDialog(documentRef, state, actions, native) {
   const overlay = documentRef.createElement("div");
   overlay.className = "vault-modal-overlay";
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) actions.close();
   });
   overlay.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") actions.close();
+    if (event.key === "Escape") {
+      if (native) event.preventDefault();
+      actions.close();
+    }
   });
 
   const dialog = documentRef.createElement("section");
   dialog.className = "vault-dialog";
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-labelledby", "vault-dialog-title");
+  if (!native) {
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "vault-dialog-title");
+  }
   dialog.tabIndex = -1;
 
   const title = documentRef.createElement("h2");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "../public/components/profile-config.js";
 
 const source = readFileSync(new URL("../public/designer.js", import.meta.url), "utf8");
 
@@ -31,8 +32,12 @@ class Element {
   dispatch(name, event) { for (const action of this.listeners.get(name) || []) action(event); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
+  querySelector(selector) {
+    return selector === "[data-model-role]" ? descendants(this).find((element) => element.dataset.modelRole) : null;
+  }
   getBoundingClientRect() { return { left: 20, top: 20, bottom: 36, width: 16, height: 16 }; }
   focus() {}
+  reset() {}
   showModal() { this.open = true; }
   close() { this.open = false; this.dispatch("close", {}); }
   setRangeText(text, start, end) {
@@ -42,7 +47,7 @@ class Element {
   get firstChild() { return this.children[0]; }
 }
 
-function designer(fetchOverride = null) {
+function designer(fetchOverride = null, vault = null, browser = {}) {
   const elements = new Map();
   const document = {
     createElement: (tag) => new Element(tag),
@@ -67,10 +72,13 @@ function designer(fetchOverride = null) {
     }
     return { ok: true, json: async () => ({ items: records }) };
   };
-  const load = new Function("document", "window", "history", "fetch", "structuredClone",
-    source.replace(/^import .+;\r?$/gm, "").replace(/initialize\(\);\s*$/, "") + "\nreturn { state, openRecord, addNode, collectRoles, references, save, moveNode, renderPalette, renderInspector, pollRun, control, run };",
+  const load = new Function("document", "window", "history", "fetch", "structuredClone", "profileHelpers", "vault",
+    "const { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } = profileHelpers;\n" +
+    source.replace(/^import .+;\r?$/gm, "").replace(/initialize\(\);\s*$/, "") +
+    "\nvaultControl = vault; return { state, openRecord, addNode, collectRoles, references, save, moveNode, renderPalette, renderInspector, pollRun, control, run, loadSessionDraft };",
   );
-  return { ...load(document, { addEventListener() {} }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone), writes, elements, urls };
+  const profileHelpers = { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields };
+  return { ...load(document, { addEventListener() {}, ...browser }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone, profileHelpers, vault), writes, elements, urls };
 }
 
 test("switching designs detaches the old debugger and ignores its pending polling response", async () => {
@@ -181,6 +189,86 @@ test("reopening an older trace keeps its URL and defaults to authored steps", ()
   showInternal.checked = false;
   showInternal.dispatch("change", {});
   assert.deepEqual(editor.elements.get("execution-step-list").children.map((row) => row.textContent), ["compose", "complete"]);
+});
+
+test("a reload restores the unsaved chain, settings, and input from tab storage", () => {
+  const stored = new Map();
+  const browser = {
+    sessionStorage: {
+      getItem: (key) => stored.get(key),
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
+    confirm: () => true,
+  };
+  const editor = designer(null, null, browser);
+  editor.openRecord({ id: "design", revision: "original", definition: { name: "Saved workflow", nodes: [] } });
+  editor.addNode("translate");
+  const model = editor.elements.get("node-inspector").querySelector("[data-model-role]");
+  model.value = "translator-profile";
+  model.dispatch("change", {});
+  const input = editor.elements.get("test-input");
+  input.value = "Sample text";
+  input.dispatch("input", {});
+
+  const reloaded = designer(null, null, browser);
+  const draft = reloaded.loadSessionDraft("design", "reload");
+  reloaded.openRecord(draft, null, draft);
+  assert.equal(reloaded.state.revision, "original");
+  assert.equal(reloaded.state.dirty, true);
+  assert.equal(reloaded.state.definition.nodes[0].type, "translate");
+  assert.equal(reloaded.state.config.profiles.translator, "translator-profile");
+  assert.equal(reloaded.elements.get("test-input").value, "Sample text");
+  assert.equal(editor.writes.length + reloaded.writes.length, 0);
+
+  reloaded.elements.get("clear-chain").dispatch("click", {});
+  const cleared = reloaded.loadSessionDraft("design", "reload");
+  assert.deepEqual(cleared.definition.nodes, []);
+  assert.deepEqual(cleared.config.profiles, {});
+  assert.equal(cleared.definition.name, "Saved workflow");
+  assert.equal(reloaded.loadSessionDraft("design", "back_forward"), null);
+  assert.equal(stored.size, 0);
+});
+
+test("a new model profile is saved once and selected only for the current role", async () => {
+  const requests = [];
+  const editor = designer((path, options) => new Promise((resolve) => {
+    requests.push({ path, payload: JSON.parse(options.body), resolve });
+  }), { getState: () => ({ exists: true, unlocked: true }), refresh() {} });
+  editor.addNode("model");
+  editor.state.config.profiles.generator = "existing-generator";
+  editor.addNode("translate");
+  const inspector = editor.elements.get("node-inspector");
+  const add = descendants(inspector).find((control) => control.getAttribute("aria-label") === "Add model profile");
+  add.dispatch("click", { currentTarget: add });
+  const dialog = editor.elements.get("designer-model-profile-dialog");
+  assert.equal(dialog.open, true);
+  const fields = {
+    "new-model-name": "Translation profile",
+    "new-model-id": "example-model",
+    "new-model-base-url": "https://model.test/v1",
+    "new-model-api-key": "throwaway-test-value",
+    "new-model-instructions": "Return only the translation.",
+  };
+  for (const [id, value] of Object.entries(fields)) editor.elements.get(id).value = value;
+  const submit = editor.elements.get("new-model-form").listeners.get("submit")[0];
+  const first = submit({ preventDefault() {} });
+  await submit({ preventDefault() {} });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, "/api/llm-profiles");
+  assert.deepEqual(requests[0].payload, {
+    name: "Translation profile", model: "example-model", base_url: "https://model.test/v1", provider: "", scope: "all", api_key: "throwaway-test-value",
+  });
+  requests[0].resolve({ ok: true, json: async () => ({
+    item: { profile_id: "new-profile", name: "Translation profile", model: "example-model" },
+  }) });
+  await first;
+  assert.equal(dialog.open, false);
+  assert.equal(editor.elements.get("new-model-api-key").value, "");
+  assert.equal(inspector.querySelector("[data-model-role]").value, "new-profile");
+  assert.deepEqual(editor.state.config.profiles, { generator: "existing-generator", translator: "new-profile" });
+  assert.deepEqual(editor.state.config.instructions, { translator: "Return only the translation." });
+  assert.equal(JSON.stringify(editor.state.config).includes("throwaway-test-value"), false);
 });
 
 test("sequential connections expose previous text and encoding metadata", () => {

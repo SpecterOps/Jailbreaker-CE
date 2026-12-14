@@ -23,7 +23,8 @@ from app.techniques.core.cancellation import CancellationError
 from app.techniques.core.context import ExecutionContextFactory
 from app.techniques.core.redaction import RedactionService, contains_secret_material
 from app.techniques.designer import (
-    DesignerNodeHandler, compile_design, render, resolved_model_options, roles_for, validate_config, validate_tree,
+    DesignerNodeHandler, compile_design, designer_model_request, render, resolve_designer_input,
+    resolved_model_options, roles_for, validate_config, validate_tree,
 )
 from app.techniques.projection.conversation import ConversationProjector
 from app.techniques.projection.outcome import OutcomeProjector
@@ -118,21 +119,33 @@ class RunControl:
                     internal = designer_workflow and step.type in {"input_materialize", "finish"}
                     pause_before = self.stepping and not internal
                     node = step.options.get("node", {})
+                    authored_node = designer_workflow and step.type == "designer_step"
                     resolved_input = plain_json(state.values)
-                    if node:
+                    if authored_node:
+                        resolved_input = resolve_designer_input(node, state.values)
+                    elif node:
                         resolved_input = resolve_reference(node["source"], state.values)
                         if node.get("template"):
                             resolved_input = render(node["template"], state.values)
+                    debug_input = {
+                        "value": plain_json(resolved_input), "settings": plain_json(step.options),
+                        "models": {role: {"profile_id": binding.profile_id, "provider": binding.provider, "model": binding.model} for role, binding in context.spec.model_role_bindings.items()},
+                        "run_settings": self.snapshot["config"],
+                    }
+                    if authored_node and node["type"] in {"model", "translate", "structured"}:
+                        try:
+                            debug_input["model_request"] = designer_model_request(
+                                node, resolved_input, state.values, self.snapshot["config"], path,
+                            )
+                        except (KeyError, ValueError):
+                            # Leave unresolved prompts to the workflow's normal error handling.
+                            pass
                     key = node_key + ":" + str(len(self.snapshot["steps"]) + 1)
                     entry = {
                         "id": key, "node_id": node_key, "scope": context.scope_id,
                         "label": node.get("label", step.id), "type": node.get("type", step.type),
                         "status": "paused" if pause_before else "running", "internal": internal,
-                        "input": plain_json(context.redaction.redact_mapping({
-                            "value": plain_json(resolved_input), "settings": plain_json(step.options),
-                            "models": {role: {"profile_id": binding.profile_id, "provider": binding.provider, "model": binding.model} for role, binding in context.spec.model_role_bindings.items()},
-                            "run_settings": self.snapshot["config"],
-                        })),
+                        "input": plain_json(context.redaction.redact_mapping(debug_input)),
                         "output": None, "error": None, "elapsed_ms": None,
                     }
                     self.snapshot["steps"].append(entry)

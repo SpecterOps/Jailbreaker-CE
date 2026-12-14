@@ -1,7 +1,13 @@
 import { mountSidebarNav } from "./components/sidebar-nav.js";
 import { mountVaultControl } from "./components/vault-control.js";
+import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "./components/profile-config.js";
 
 const $ = (id) => document.getElementById(id);
+const newModelFields = {
+  name: $("new-model-name"), provider: $("new-model-provider"), model: $("new-model-id"),
+  baseUrl: $("new-model-base-url"), local: $("new-model-local"), apiKey: $("new-model-api-key"),
+  keyField: $("new-model-key-field"),
+};
 const types = {
   text: ["Text template", "Compose text using earlier outputs"],
   model: ["Model call", "Call a named model role"],
@@ -38,10 +44,12 @@ const PARAMETER_HELP = {
   judge_per_round: "Evaluate the target response after each round.",
 };
 const ACTIVE_RUN_STATUSES = ["queued", "running", "paused"];
+const SESSION_DRAFT_KEY = "jailbreaker.workflow-designer.draft.v1";
+const EMPTY_DESIGN = { name: "", description: "", nodes: [] };
 const compactEditor = window.matchMedia?.("(max-width: 1280px)");
 const state = {
-  id: null, revision: null, definition: { name: "", description: "", nodes: [] },
-  config: { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024 },
+  id: null, revision: null, definition: structuredClone(EMPTY_DESIGN),
+  config: runConfiguration(),
   designs: [], profiles: [], builtins: [], datasets: [], selected: null, dirty: false, run: null, debugIndex: -1, poll: null, busy: false,
   following: true, configBefore: null, configApplied: false,
   defaults: {},
@@ -65,6 +73,11 @@ const FIELD_HELP = {
 let fieldSequence = 0;
 let activeHelp = null;
 let restoreDrawerPanel = null;
+let vaultControl = null;
+let newModelDraft = null;
+let savingModelProfile = false;
+let leavingDesigner = false;
+let reloadingDesigner = false;
 
 function hideHelp() {
   if (!activeHelp) return;
@@ -147,10 +160,59 @@ function status(message, error = false) {
   $("designer-status").dataset.error = String(error);
 }
 
+function runConfiguration(defaults = {}) {
+  return { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {},
+    temperature: 0.2, max_tokens: 1024, ...structuredClone(defaults) };
+}
+
+function draftConfiguration() {
+  return !state.configApplied && state.configBefore ? state.configBefore : state.config;
+}
+
+function hasUnsavedDraft(config = draftConfiguration(), testInput = $("test-input").value) {
+  return state.dirty || Boolean(testInput) || JSON.stringify(config) !== JSON.stringify(runConfiguration(state.defaults));
+}
+
+function discardSessionDraft() {
+  try { window.sessionStorage?.removeItem(SESSION_DRAFT_KEY); }
+  catch { /* The browser may disable tab storage. */ }
+}
+
+function persistSessionDraft() {
+  if (leavingDesigner) return;
+  const config = draftConfiguration();
+  const testInput = $("test-input").value;
+  if (!hasUnsavedDraft(config, testInput)) { discardSessionDraft(); return; }
+  const { id, revision, definition, defaults, selected, dirty } = state;
+  try {
+    window.sessionStorage?.setItem(SESSION_DRAFT_KEY, JSON.stringify({
+      id, revision, definition, defaults, selected, dirty, config, testInput,
+    }));
+  } catch {
+    // A full or blocked store still leaves the current editor usable.
+    discardSessionDraft();
+  }
+}
+
+function loadSessionDraft(designId, navigationType) {
+  if (navigationType !== "reload") { discardSessionDraft(); return null; }
+  try {
+    const draft = JSON.parse(window.sessionStorage?.getItem(SESSION_DRAFT_KEY) || "null");
+    if (draft && draft.id === designId && Array.isArray(draft.definition?.nodes)) return draft;
+  } catch { /* An unavailable or malformed draft cannot be reopened. */ }
+  discardSessionDraft();
+  return null;
+}
+
+function confirmDiscardDraft() {
+  return !hasUnsavedDraft() || window.confirm("Discard all unsaved changes to this workflow?");
+}
+
 function changed() {
   state.editVersion++;
   state.dirty = true;
   $("revision").textContent = "Unsaved changes";
+  persistSessionDraft();
 }
 
 function button(label, action, className = "") {
@@ -160,7 +222,7 @@ function button(label, action, className = "") {
   return result;
 }
 
-function field(label, input, explanation = FIELD_HELP[label] || `Sets ${label.toLowerCase()} for this node.`) {
+function field(label, input, explanation = FIELD_HELP[label] || `Sets ${label.toLowerCase()} for this node.`, action = null) {
   const wrapper = element("div", "", "form-field");
   const caption = element("label", label);
   input.id ||= `designer-field-${++fieldSequence}`;
@@ -169,15 +231,95 @@ function field(label, input, explanation = FIELD_HELP[label] || `Sets ${label.to
   input.setAttribute("aria-describedby", help.id);
   const heading = element("div", "", "field-label-row");
   heading.append(caption, help.host);
-  wrapper.append(heading, input);
+  wrapper.append(heading);
+  if (action) {
+    const controls = element("div", "", "designer-field-with-action");
+    controls.append(input, action);
+    wrapper.append(controls);
+  } else {
+    wrapper.append(input);
+  }
   return wrapper;
 }
 
 function modelOptions(selected) {
-  const options = [["", "Select a saved model profile"], ...state.profiles.map((profile) =>
+  const options = [["", "Select a model profile"], ...state.profiles.map((profile) =>
     [profile.profile_id, `${profile.name} · ${profile.model}`])];
   if (selected && !options.some(([id]) => id === selected)) options.push([selected, "Unavailable saved profile"]);
   return options;
+}
+
+function refreshInspectorModelOptions() {
+  const model = $("node-inspector").querySelector("[data-model-role]");
+  if (model) {
+    const selected = state.config.profiles[model.dataset.modelRole] || "";
+    setSelectOptions(model, selected, modelOptions(selected));
+  }
+}
+
+function syncNewModelVault(vault = vaultControl?.getState()) {
+  const unlocked = Boolean(vault?.unlocked);
+  $("new-model-vault").hidden = unlocked;
+  $("open-new-model-vault").textContent = vault?.exists ? "Unlock vault" : "Create vault";
+  $("save-new-model").disabled = savingModelProfile || !unlocked;
+  for (const id of ["close-new-model", "cancel-new-model", "open-new-model-vault"]) $(id).disabled = savingModelProfile;
+  $("new-model-fields").inert = savingModelProfile;
+}
+
+function syncNewModelLocalFields() {
+  syncProfileEditorLocalFields(newModelFields);
+  newModelFields.apiKey.required = !newModelFields.local.checked;
+  newModelFields.apiKey.disabled = newModelFields.local.checked;
+}
+
+function openNewModel(role, trigger) {
+  const dialog = $("designer-model-profile-dialog");
+  if (dialog.open || newModelDraft) return;
+  hideHelp();
+  newModelDraft = { role, trigger, definition: state.definition };
+  $("new-model-form").reset();
+  newModelFields.baseUrl.value = DEFAULT_TARGET_BASE_URL;
+  $("new-model-instructions").value = state.config.instructions[role] || "";
+  $("new-model-error").textContent = "";
+  syncNewModelLocalFields();
+  syncNewModelVault();
+  dialog.showModal();
+}
+
+async function saveNewModel(event) {
+  event.preventDefault();
+  const draft = newModelDraft;
+  if (!draft || savingModelProfile || !vaultControl?.getState().unlocked) return;
+  const profile = readProfileEditor(newModelFields);
+  const errorLabel = $("new-model-error");
+  if (!profile.name || !profile.model || !profile.base_url || !profile.api_key) {
+    errorLabel.textContent = "Enter a profile name, model, base URL, and API key, or select the local/no-key option.";
+    return;
+  }
+  const instructions = $("new-model-instructions").value.trim();
+  errorLabel.textContent = "";
+  savingModelProfile = true;
+  syncNewModelVault();
+  try {
+    const { item } = await request("/api/llm-profiles", { method: "POST", body: JSON.stringify(profile) });
+    state.profiles = [...state.profiles.filter((existing) => existing.profile_id !== item.profile_id), item];
+    if (state.definition === draft.definition && collectRoles(state.definition).has(draft.role)) {
+      state.config.profiles[draft.role] = item.profile_id;
+      state.config.instructions[draft.role] = instructions;
+      persistSessionDraft();
+      status("Model profile saved and selected. Save as defaults to reuse it in this workflow.");
+    } else {
+      status("Model profile saved.");
+    }
+    refreshInspectorModelOptions();
+    $("designer-model-profile-dialog").close();
+  } catch (error) {
+    errorLabel.textContent = error.message;
+  } finally {
+    savingModelProfile = false;
+    syncNewModelVault();
+    void vaultControl.refresh();
+  }
 }
 
 function languageControl(key) {
@@ -259,6 +401,7 @@ function assignRole(node, selected) {
 }
 
 function runSettingsChanged() {
+  persistSessionDraft();
   status("Run settings updated. Save as defaults to reuse them in future runs.");
 }
 
@@ -287,7 +430,12 @@ function renderNodeRunSettings(panel, node, role) {
     runSettingsChanged();
   });
   model.dataset.modelRole = role;
-  group.append(field("Model", model));
+  const addModel = button("+", (event) => openNewModel(role, event.currentTarget), "designer-add-model");
+  addModel.title = "Add model profile";
+  addModel.setAttribute("aria-label", "Add model profile");
+  addModel.setAttribute("aria-haspopup", "dialog");
+  addModel.setAttribute("aria-controls", "designer-model-profile-dialog");
+  group.append(field("Model", model, FIELD_HELP.Model, addModel));
   group.append(roleSamplingControls(role, node.type === "judge"));
   if (node.type === "translate") {
     group.append(field("Output language", languageControl(node.id)));
@@ -307,15 +455,19 @@ function input(value, change, multiline = false) {
 
 function select(value, options, change) {
   const node = element("select");
-  for (const [key, label, explanation] of options) {
+  setSelectOptions(node, value, options);
+  node.addEventListener("change", () => change(node.value));
+  return node;
+}
+
+function setSelectOptions(node, value, options) {
+  node.replaceChildren(...options.map(([key, label, explanation]) => {
     const option = element("option", label);
     option.value = key;
     if (explanation) option.title = explanation;
-    node.append(option);
-  }
+    return option;
+  }));
   node.value = value;
-  node.addEventListener("change", () => change(node.value));
-  return node;
 }
 
 function references(index) {
@@ -513,6 +665,7 @@ function renderPalette() {
 
 function renderEditor() {
   $("workflow-empty").hidden = state.definition.nodes.length > 0;
+  $("clear-chain").disabled = state.definition.nodes.length === 0;
   const cards = state.definition.nodes.flatMap((node, index) => {
     const card = element("article", "", `workflow-card${state.selected === node.id ? " selected" : ""}`);
     card.dataset.nodeId = node.id;
@@ -524,6 +677,7 @@ function renderEditor() {
     const choose = button("", () => {
       const hadFocus = document.activeElement === choose;
       state.selected = node.id;
+      persistSessionDraft();
       renderEditor();
       const selectedButton = () => document.querySelector(".workflow-card.selected .node-select");
       if (compactEditor?.matches) openEditorDrawer("inspector", selectedButton);
@@ -561,7 +715,9 @@ function renderInspector() {
   panel.replaceChildren();
   const index = state.definition.nodes.findIndex((node) => node.id === state.selected);
   const node = state.definition.nodes[index];
-  $("show-inspector").disabled = !node;
+  const nodeId = node?.id || "";
+  if (panel.dataset.inspectedNode !== nodeId) panel.scrollTop = 0;
+  panel.dataset.inspectedNode = nodeId;
   if (!node) { panel.append(element("p", "Select a node to edit its settings.", "text-muted")); return; }
   const update = (key, value) => { node[key] = value; changed(); };
   panel.append(field("Label", input(node.label, (value) => update("label", value))));
@@ -583,8 +739,9 @@ function renderInspector() {
   }
   if (node.type === "encode") panel.append(field("Encoding", select(node.encoding, [["base64", "Base64"], ["rot13", "ROT13"], ["dictionary", "Character dictionary"]], (value) => {
     const original = structuredClone(state.definition.nodes);
-    update("encoding", value);
+    node.encoding = value;
     connectChain(state.definition.nodes, original);
+    changed();
     renderEditor();
   })));
   if (node.type !== "judge") {
@@ -615,8 +772,8 @@ function renderInspector() {
   if (node.type === "workflow") {
     panel.append(element("p", `Pinned reusable workflow · ${node.design.revision.slice(0, 10)}`, "inspector-help"));
     panel.append(button("Open editable copy", () => {
-      if (state.dirty && !confirm("Open this workflow as a new copy? Save current changes first if needed.")) return;
-      openRecord({ definition: structuredClone(node.design.definition), defaults: {} });
+      if (!confirmDiscardDraft()) return;
+      startEditableCopy(node.design.definition);
     }));
   }
   if (node.type === "technique") {
@@ -635,9 +792,11 @@ function renderInspector() {
     }
     panel.append(button("Open editable workflow copy", async () => {
       try {
-        if (state.dirty && !confirm("Open the built-in as a new copy? Save current changes first if needed.")) return;
+        if (!confirmDiscardDraft()) return;
+        const { definition, editVersion } = state;
         const result = await request("/api/workflow-designs/expand", { method: "POST", body: JSON.stringify({ package: node.package }) });
-        openRecord({ definition: result.definition, defaults: {} });
+        if (state.definition !== definition || state.editVersion !== editVersion) return;
+        startEditableCopy(result.definition);
         status("Opened an editable copy. Assign its model roles before running.");
       } catch (error) { status(error.message, true); }
     }));
@@ -725,7 +884,7 @@ async function openConfiguration() {
   $("config-dataset").replaceChildren(...[["", "Choose a dataset"], ...state.datasets.map((dataset) => [dataset.dataset_id, dataset.name])].map(([value, label]) => {
     const option = element("option", label); option.value = value; return option;
   }));
-  $("config-status").textContent = state.profiles.length ? "" : "Create or unlock the vault in the sidebar. Manage saved model profiles on the Dashboard.";
+  $("config-status").textContent = state.profiles.length ? "" : "Add a model profile from Node Settings or the Dashboard.";
   $("run-config-dialog").showModal();
 }
 
@@ -782,6 +941,7 @@ function setRecordVersion(record) {
     $("trace-version").hidden = true;
     $("run-status").textContent = "Ready";
     $("step-heading").textContent = "Select an execution step";
+    $("step-model-request").hidden = true;
     for (const id of ["step-input", "step-output", "run-result"]) $(id).textContent = "—";
     for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).disabled = true;
     for (const card of document.querySelectorAll(".workflow-card[data-node-id]")) {
@@ -800,29 +960,65 @@ function syncDesignerUrl() {
   history.replaceState(null, "", params.size ? `/designer?${params}` : "/designer");
 }
 
-function openRecord(record, trace = null) {
+function openRecord(record, trace = null, draft = null) {
   clearDrag();
   setRecordVersion(record);
   state.definition = structuredClone(record.definition);
-  const original = structuredClone(state.definition.nodes);
-  // Preserve older explicit input connections as visible advanced templates.
-  state.definition.nodes.forEach((node, index) => {
-    if (node.type !== "judge" && !node.template && node.source && node.source !== chainSource(original, index)) {
-      node.template = `{{${node.source}}}`;
-    }
-  });
-  connectChain(state.definition.nodes, original);
-  const migrated = JSON.stringify(original) !== JSON.stringify(state.definition.nodes);
+  let migrated = false;
+  if (!draft) {
+    const original = structuredClone(state.definition.nodes);
+    // Preserve older explicit input connections as visible advanced templates.
+    state.definition.nodes.forEach((node, index) => {
+      if (node.type !== "judge" && !node.template && node.source && node.source !== chainSource(original, index)) {
+        node.template = `{{${node.source}}}`;
+      }
+    });
+    connectChain(state.definition.nodes, original);
+    migrated = JSON.stringify(original) !== JSON.stringify(state.definition.nodes);
+  }
   state.defaults = structuredClone(record.defaults || {});
-  state.config = { profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024, ...structuredClone(record.defaults || {}) };
-  state.selected = state.definition.nodes[0]?.id || null; state.dirty = migrated;
+  state.config = runConfiguration(draft?.config || state.defaults);
+  state.selected = draft?.selected ?? state.definition.nodes[0]?.id ?? null;
+  state.dirty = draft ? draft.dirty : migrated;
+  if (draft) $("test-input").value = draft.testInput || "";
   $("design-name").value = state.definition.name; $("design-description").value = state.definition.description || "";
   $("saved-design").value = state.id || "";
-  $("revision").textContent = migrated ? "Unsaved input updates" : state.revision ? `Version ${state.revision.slice(0, 10)}` : "New design";
+  $("revision").textContent = migrated ? "Unsaved input updates" : state.dirty ? "Unsaved changes"
+    : state.revision ? `Version ${state.revision.slice(0, 10)}` : "New design";
   renderPalette(); renderEditor();
   if (trace) showRun(trace);
-  else syncDesignerUrl();
+  else if (!draft) syncDesignerUrl();
   if (migrated) status("Sequential inputs and encoding context updated. Review Advanced input templates and save before running.");
+}
+
+function switchRecord(record) {
+  $("test-input").value = "";
+  openRecord(record);
+  persistSessionDraft();
+}
+
+function startEditableCopy(definition) {
+  switchRecord({ definition });
+  changed();
+}
+
+function clearChain() {
+  if (!state.definition.nodes.length || !window.confirm("Clear all nodes and their settings from this chain?")) return;
+  state.definition.nodes = [];
+  state.selected = null;
+  const { temperature, max_tokens } = state.config;
+  state.config = runConfiguration({ temperature, max_tokens });
+  clearDrag();
+  if (state.id || state.definition.name || state.definition.description) {
+    changed();
+  } else {
+    state.editVersion++;
+    state.dirty = false;
+    $("revision").textContent = "New design";
+    persistSessionDraft();
+  }
+  renderEditor();
+  status("Chain cleared.");
 }
 
 async function refreshLibrary() {
@@ -853,9 +1049,7 @@ async function save(useRunConfigAsDefaults = false) {
   state.busy = true; $("save-design").disabled = true;
   const { definition, editVersion } = state;
   try {
-    const config = configForRoles(useRunConfigAsDefaults ? state.config : {
-      profiles: {}, instructions: {}, languages: {}, dictionaries: {}, model_options: {}, temperature: 0.2, max_tokens: 1024, ...state.defaults,
-    }, definition);
+    const config = configForRoles(useRunConfigAsDefaults ? state.config : runConfiguration(state.defaults), definition);
     const { item } = await request("/api/workflow-designs", { method: "POST", body: JSON.stringify({
       id: state.id, expected_revision: state.revision, definition, defaults: config,
     }) });
@@ -869,6 +1063,9 @@ async function save(useRunConfigAsDefaults = false) {
       setRecordVersion(item);
       syncDesignerUrl();
       state.defaults = structuredClone(item.defaults || {});
+      state.dirty = true;
+      $("revision").textContent = "Unsaved changes";
+      persistSessionDraft();
       renderDesignLibrary();
       status("Saved the earlier version. Your newer edits still need to be saved.");
       return true;
@@ -876,6 +1073,7 @@ async function save(useRunConfigAsDefaults = false) {
     const currentOverrides = configForRoles(state.config, definition);
     openRecord(item);
     state.config = currentOverrides;
+    persistSessionDraft();
     renderInspector();
     renderDesignLibrary();
     status(useRunConfigAsDefaults ? "Default run configuration saved." : "Workflow design saved.");
@@ -987,7 +1185,10 @@ function renderStep() {
     row.setAttribute("aria-current", String(Number(row.dataset.traceIndex) === state.debugIndex));
   }
   $("step-heading").textContent = step ? `${step.label} · ${step.id} · ${step.status}` : "Select an execution step";
-  $("step-input").textContent = step ? JSON.stringify(step.input, null, 2) : "—";
+  const { model_request, ...resolvedInput } = step?.input || {};
+  $("step-model-request").hidden = !model_request;
+  $("step-model-input").textContent = model_request ? JSON.stringify(model_request, null, 2) : "—";
+  $("step-input").textContent = step ? JSON.stringify(resolvedInput, null, 2) : "—";
   $("step-output").textContent = step ? step.error || (step.output === null ? "Awaiting execution" : JSON.stringify(step.output, null, 2)) : "—";
 }
 
@@ -1020,14 +1221,15 @@ async function control(action) {
 
 $("design-name").addEventListener("input", () => { state.definition.name = $("design-name").value; changed(); });
 $("design-description").addEventListener("input", () => { state.definition.description = $("design-description").value; changed(); });
+$("test-input").addEventListener("input", persistSessionDraft);
+$("clear-chain").addEventListener("click", clearChain);
 $("new-design").addEventListener("click", () => {
-  if (state.dirty && !confirm("Discard unsaved design changes?")) return;
-  openRecord({ definition: { name: "", description: "", nodes: [] } });
+  if (confirmDiscardDraft()) switchRecord({ definition: EMPTY_DESIGN });
 });
-$("saved-design").addEventListener("change", async () => {
-  if (state.dirty && !confirm("Discard unsaved design changes?")) { $("saved-design").value = state.id || ""; return; }
+$("saved-design").addEventListener("change", () => {
+  if (!confirmDiscardDraft()) { $("saved-design").value = state.id || ""; return; }
   const record = state.designs.find((item) => item.id === $("saved-design").value);
-  openRecord(record || { definition: { name: "", description: "", nodes: [] } });
+  switchRecord(record || { definition: EMPTY_DESIGN });
 });
 $("save-design").addEventListener("click", () => save());
 $("show-library").addEventListener("click", () => openEditorDrawer("library", () => $("show-library")));
@@ -1042,6 +1244,22 @@ compactEditor?.addEventListener("change", ({ matches }) => {
   if (!matches && $("designer-editor-drawer").open) $("designer-editor-drawer").close();
 });
 $("show-internal-steps").addEventListener("change", renderRun);
+$("new-model-local").addEventListener("change", syncNewModelLocalFields);
+$("new-model-form").addEventListener("submit", saveNewModel);
+$("open-new-model-vault").addEventListener("click", () => {
+  vaultControl?.open("", { returnFocus: () => vaultControl.getState().unlocked ? newModelFields.name : $("open-new-model-vault") });
+});
+for (const id of ["close-new-model", "cancel-new-model"]) {
+  $(id).addEventListener("click", () => $("designer-model-profile-dialog").close());
+}
+$("designer-model-profile-dialog").addEventListener("cancel", (event) => {
+  if (savingModelProfile) event.preventDefault();
+});
+$("designer-model-profile-dialog").addEventListener("close", () => {
+  newModelFields.apiKey.value = "";
+  newModelDraft?.trigger?.focus({ preventScroll: true });
+  newModelDraft = null;
+});
 $("builtin-filter").addEventListener("input", renderPalette);
 $("open-config").addEventListener("click", openConfiguration);
 $("close-config").addEventListener("click", () => $("run-config-dialog").close());
@@ -1051,6 +1269,7 @@ $("run-config-dialog").addEventListener("close", () => {
   hideHelp();
   if (!state.configApplied && state.configBefore) state.config = state.configBefore;
   state.configBefore = null;
+  persistSessionDraft();
   renderInspector();
 });
 $("run-config-dialog").addEventListener("cancel", (event) => {
@@ -1090,7 +1309,42 @@ $("run-dataset").addEventListener("click", async () => {
 $("run-design").addEventListener("click", () => run(false));
 $("step-design").addEventListener("click", () => run(true));
 for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).addEventListener("click", () => control(action));
-window.addEventListener("beforeunload", (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ""; } });
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest?.("a[href]");
+  if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
+  const destination = new URL(link.href);
+  if (destination.origin === window.location.origin && link.getAttribute("aria-current") === "page") {
+    event.preventDefault();
+    return;
+  }
+  if (destination.origin === window.location.origin && destination.pathname === window.location.pathname
+      && destination.search === window.location.search) return;
+  if (!hasUnsavedDraft()) return;
+  if (!window.confirm("Leave Workflow Designer? All unsaved changes will be lost.")) {
+    event.preventDefault();
+    return;
+  }
+  leavingDesigner = true;
+  discardSessionDraft();
+});
+window.navigation?.addEventListener("navigate", (event) => {
+  if (event.destination.sameDocument) return;
+  reloadingDesigner = event.navigationType === "reload";
+  if (reloadingDesigner) event.signal.addEventListener("abort", () => { reloadingDesigner = false; }, { once: true });
+});
+window.addEventListener("beforeunload", (event) => {
+  if (leavingDesigner || reloadingDesigner || !hasUnsavedDraft()) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted || !hasUnsavedDraft()) return;
+  // Returning via the back-forward cache must not bring a discarded draft back.
+  leavingDesigner = true;
+  discardSessionDraft();
+  window.location.reload();
+});
 window.addEventListener("scroll", hideHelp, true);
 window.addEventListener("resize", hideHelp);
 document.addEventListener("pointerdown", (event) => {
@@ -1098,6 +1352,9 @@ document.addEventListener("pointerdown", (event) => {
 });
 
 async function initialize() {
+  const params = new URLSearchParams(window.location.search);
+  const navigationType = window.performance.getEntriesByType("navigation")[0]?.type;
+  const draft = loadSessionDraft(params.get("id"), navigationType);
   enhanceFieldHelp();
   mountSidebarNav($("sidebar-nav-root"), {
     items: [
@@ -1109,26 +1366,42 @@ async function initialize() {
     ],
     activePath: "/designer",
   });
-  mountVaultControl($("sidebar-vault-root"), {
+  vaultControl = mountVaultControl($("sidebar-vault-root"), {
     fetchJson: request,
-    onChange: (vault) => { state.profiles = vault.profiles || []; if (state.selected) renderInspector(); },
+    modal: $("designer-vault-modal"),
+    onChange: (vault) => {
+      state.profiles = vault.profiles || [];
+      syncNewModelVault(vault);
+      refreshInspectorModelOptions();
+    },
   });
+  if (draft) {
+    openRecord(draft, null, draft);
+    status("Restored the draft from this tab.");
+  }
+  const restoredDefinition = draft ? state.definition : null;
   try {
     await refreshLibrary();
     state.profiles = (await request("/api/llm-profiles")).items || [];
     state.datasets = (await request("/api/datasets")).items || [];
     try { state.builtins = (await request("/api/workflow-designs/catalog")).items || []; }
     catch (error) { $("builtin-palette").append(element("p", `Built-in library unavailable. ${error.message}`, "text-muted")); }
-    const params = new URLSearchParams(location.search);
     const runId = params.get("run");
     const trace = runId ? (await request(`/api/workflow-runs/${encodeURIComponent(runId)}`)).item : null;
+    if (draft) {
+      renderPalette();
+      refreshInspectorModelOptions();
+      if (trace && state.definition === restoredDefinition) showRun(trace);
+      return;
+    }
     const designId = trace?.design_id || params.get("id");
     if (designId) openRecord((await request(`/api/workflow-designs/${encodeURIComponent(designId)}`)).item, trace);
     else if (params.get("legacy")) {
       openRecord((await request(`/api/workflow-designs/legacy/${encodeURIComponent(params.get("legacy"))}`)).item);
       changed();
     }
-    else openRecord({ definition: { name: "", description: "", nodes: [] } });
+    else openRecord({ definition: EMPTY_DESIGN });
+    persistSessionDraft();
     if (!state.dirty) status("");
   } catch (error) { status(error.message, true); }
 }

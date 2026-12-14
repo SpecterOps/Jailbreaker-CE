@@ -22,20 +22,32 @@ Character dictionaries permute a chosen alphabet so decoding is unambiguous;
 
 ## Definitions and run settings
 
+The designer keeps an unsaved chain and its applied run settings and test input
+in the current browser tab. Refreshing restores that draft without saving it
+to the database. **Clear all** empties the chain in the editor. The designer
+warns before you leave with an unsaved draft.
+
 Save a design before running it. Workflow changes create a new content revision
-under the same design ID. Model profiles, role instructions, output languages,
-character dictionaries, temperature, and output token limits live in **Run
-configuration**. Use **Save as defaults** to keep those settings for future runs,
-or **Use for this run** to apply temporary overrides. Changing these settings
+under the same design ID. Open **Full run configuration** from the Node Settings
+header for model profiles, role instructions, output languages, character
+dictionaries, temperature, and output token limits. Use **Save as defaults** to
+keep those settings for future runs, or **Use for this run** to apply temporary
+overrides. Changing these settings
 preserves the workflow revision.
 
 Model nodes expose their saved model profile directly in **Node Settings**;
-translation nodes also expose **Output language**. These controls edit the same
-run settings as the configuration dialog. **Save as defaults** keeps them for
-future runs. The **i** buttons beside fields provide brief help on hover, focus,
-or click. A Target node's advanced input template builds its user message from earlier
+use **+** beside **Model** to add a profile to the vault and select it for the
+current role. Translation nodes also expose **Output language**. These controls
+edit the same run settings as the configuration dialog. **Save as defaults**
+keeps the selection and any role instructions for future runs. The **i**
+buttons beside fields provide brief help on hover, focus, or click. A Target
+node's advanced input template builds its user message from earlier
 outputs; leaving it blank sends the previous node's output directly (test or
 dataset input for the first node).
+
+A Translate node labels its input as source text, including questions or
+instructions. It asks the model to return the source unchanged when it is
+already in the selected output language.
 
 When connecting a node after an encoder, its advanced input template is prefilled
 with the encoded message and decoding context. Base64 and ROT13 include the format
@@ -87,7 +99,7 @@ its own references instead. All nodes still run in sequence.
 
 Existing iterative techniques, including PAIR and TAP, can be added from the
 built-in library. Select the block to set its round limit and other declared
-parameters, then assign its models in Run configuration. The block executes its
+parameters, then assign its models in **Full run configuration**. The block executes its
 own feedback loop inside the sequential chain.
 
 The designer does not yet provide an editable Repeat/Until block for authoring
@@ -115,8 +127,11 @@ the trace. If the design was edited after the run, the trace shows the version
 that produced it.
 
 Every step records resolved input, configuration, model identities, output,
-supporting metadata, duration, and failures. Reusable workflows expose their
-child steps. Use **Show internal steps** in the trace to inspect input
+supporting metadata, duration, and failures. Model call, Translate, and
+Structured output show their prepared messages under **Model request**, including
+the translation instruction or JSON schema where applicable. Structured output
+validates the response against its schema after the provider returns. Reusable
+workflows expose their child steps. Use **Show internal steps** in the trace to inspect input
 preparation and completion. These steps run automatically during
 step-through. Python packages expose their owned model calls. Execution events
 and model-call records also use the existing runtime persistence services.
@@ -139,7 +154,7 @@ into a new design. Packages with Python executors, loops, branching, dynamic
 templates, or conversation-history requirements remain reusable blocks because
 the first editor supports sequential chains.
 
-Choose a saved dataset in **Run configuration** to start an experiment with its
+Choose a saved dataset in **Full run configuration** to start an experiment with its
 current overrides. Saved workflows also appear on the Dashboard and Experiments
 page. Experiments pin the full workflow, child definitions, and run settings.
 Target and Judge nodes supply the existing scoring and report contracts. Pure
