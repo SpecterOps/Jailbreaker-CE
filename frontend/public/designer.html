@@ -10,63 +10,70 @@
   <body class="designer-page">
     <div class="app-shell">
       <nav class="sidebar">
-        <div class="sidebar-brand"><span class="brand-name">Jailbreaker</span><span class="brand-version">v0.2</span></div>
+        <div class="sidebar-brand"><span class="brand-name">Jailbreaker</span><span class="brand-version">v1.00</span></div>
         <div id="sidebar-nav-root" class="sidebar-nav-root" aria-label="Primary navigation"></div>
         <div class="sidebar-footer"><div id="sidebar-vault-root" class="sidebar-vault-root" aria-label="LLM vault"></div></div>
       </nav>
       <main class="main-content">
         <header class="topbar">
           <h1 class="page-title">Workflow Designer</h1>
-          <div class="topbar-cluster"><span id="revision" class="config-status">New design</span></div>
+          <button id="open-designer-tour" type="button" class="btn btn-secondary btn-sm designer-tour-launch" aria-controls="designer-tour" aria-expanded="false">
+            <svg class="designer-header-sparkle" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M8 1c.8 4.2 2.8 6.2 7 7-4.2.8-6.2 2.8-7 7-.8-4.2-2.8-6.2-7-7C5.2 7.2 7.2 5.2 8 1Z"/>
+              <path d="M15 11c.4 2.3 1.7 3.6 4 4-2.3.4-3.6 1.7-4 4-.4-2.3-1.7-3.6-4-4 2.3-.4 3.6-1.7 4-4Z"/>
+            </svg>
+            Take a tour
+          </button>
         </header>
         <div class="content designer-content">
-          <section class="panel panel--config" aria-labelledby="design-heading">
-            <div class="panel-header designer-toolbar">
-              <h2 id="design-heading">Technique Design</h2>
+          <section class="panel designer-overview" aria-label="Technique Design">
+            <div class="designer-toolbar">
+              <div class="designer-workflow-picker">
+                <div class="designer-workflow-select">
+                  <select id="saved-design" aria-label="Saved design"><option value="">New design</option></select>
+                </div>
+                <span id="revision" class="config-status">New design</span>
+              </div>
               <div class="designer-actions">
                 <button id="new-design" type="button" class="btn btn-secondary btn-sm">New</button>
                 <button id="save-design" type="button" class="btn btn-secondary btn-sm">Save design</button>
               </div>
             </div>
-            <div class="config-form">
+            <details id="technique-details" class="technique-details" open>
+              <summary>Technique details</summary>
               <div class="form-row designer-identity">
-                <div class="form-field"><label for="saved-design">Saved design</label><select id="saved-design"><option value="">New design</option></select></div>
                 <div class="form-field"><label for="design-name">Name</label><input id="design-name" maxlength="120" placeholder="Name your technique" required /></div>
                 <div class="form-field flex-1"><label for="design-description">Description</label><input id="design-description" maxlength="1000" placeholder="What this technique evaluates" /></div>
               </div>
-              <div class="designer-run-controls">
-                <div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="2" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div>
-                <div class="designer-actions">
-                  <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
-                  <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
-                </div>
+            </details>
+            <div class="designer-run-controls">
+              <div class="form-field test-input"><label for="test-input">Test input</label><textarea id="test-input" rows="1" maxlength="100000" placeholder="Enter the input for this evaluation"></textarea></div>
+              <div class="designer-actions">
+                <button id="step-design" type="button" class="btn btn-secondary btn-sm">Step through</button>
+                <button id="run-design" type="button" class="btn btn-primary btn-sm">Run</button>
               </div>
-              <p id="designer-status" class="config-status" role="status" aria-live="polite">Loading saved workflows…</p>
             </div>
+            <p id="designer-status" class="config-status" role="status" aria-live="polite">Loading saved workflows…</p>
           </section>
           <section id="designer-workspace" class="designer-workspace" aria-label="Workflow editor">
-            <aside id="designer-library" class="panel designer-side-panel designer-palette" aria-labelledby="library-heading">
+            <aside id="designer-library" class="panel designer-workspace-panel designer-palette" aria-labelledby="library-heading">
               <div class="panel-header">
                 <h2 id="library-heading">Node Library</h2>
                 <button id="close-library" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node library">Close</button>
               </div>
               <div class="designer-panel-body designer-library-body">
-                <p class="inspector-help">Select a node to add it to the end of the chain<span class="designer-wide-only">, or drag it into position</span>.</p>
+                <div class="form-field designer-library-search"><input id="node-search" type="search" placeholder="Search nodes" aria-label="Search nodes" /></div>
+                <div id="node-palette" aria-label="Services"></div>
+                <details id="reusable-nodes" class="library-group"><summary>Reusable workflows</summary><div id="reusable-palette"></div></details>
+                <details id="builtin-nodes" class="library-group"><summary>Built-in techniques</summary><div id="builtin-palette"></div></details>
+                <p id="palette-empty" class="inspector-help" hidden>No matching nodes.</p>
                 <details class="iteration-guide">
                   <summary>How do iterations work?</summary>
-                  <p>Add an iterative built-in technique, such as PAIR or TAP, from the library below. Set its round limit in Node Settings and assign its models in Full run configuration.</p>
-                  <p>Each such block runs its own feedback loop. This chain editor does not yet have an editable Repeat/Until block for building a custom loop.</p>
+                  <p>Only built-in techniques currently support iterations. Custom workflows run a fixed sequence, so you can approximate iteration with steps like Model call → Target → Model call.</p>
                 </details>
-                <div class="config-group"><h3 class="config-group-label">Services</h3><div id="node-palette"></div></div>
-                <div class="config-group"><h3 class="config-group-label">Reusable workflows</h3><div id="reusable-palette"></div></div>
-                <div class="config-group">
-                  <h3 class="config-group-label">Built-in techniques</h3>
-                  <div class="form-field designer-library-search"><label for="builtin-filter">Find a technique</label><input id="builtin-filter" type="search" placeholder="Filter techniques" /></div>
-                  <div id="builtin-palette"></div>
-                </div>
               </div>
             </aside>
-            <section class="panel designer-chain-panel" aria-labelledby="chain-heading">
+            <section class="panel designer-workspace-panel designer-chain-panel" aria-labelledby="chain-heading">
               <div class="panel-header">
                 <h2 id="chain-heading">Sequential Chain</h2>
                 <div class="designer-actions designer-chain-actions">
@@ -78,17 +85,20 @@
                   <button id="clear-chain" type="button" class="btn btn-secondary btn-sm" aria-label="Clear all nodes from the chain" disabled>Clear all</button>
                 </div>
               </div>
-              <div class="designer-chain">
+              <div id="chain-scoring-warning" class="workflow-scoring-warning" hidden>
+                <p id="chain-scoring-message" role="status"></p>
+              </div>
+              <div class="designer-chain designer-panel-body" tabindex="0">
                 <div class="workflow-input"><strong>Input</strong><span class="text-muted">Test input or dataset row</span></div>
                 <div id="workflow-nodes" aria-label="Ordered workflow nodes"></div>
                 <p class="text-muted empty-hint" id="workflow-empty">Add a node to start the chain.</p>
               </div>
             </section>
-            <aside id="designer-inspector" class="panel designer-side-panel designer-inspector" aria-labelledby="inspector-heading">
+            <aside id="designer-inspector" class="panel designer-workspace-panel designer-inspector" aria-labelledby="inspector-heading">
               <div class="panel-header">
                 <h2 id="inspector-heading">Node Settings</h2>
                 <div class="designer-actions">
-                  <button id="open-config" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="run-config-dialog">Full run configuration</button>
+                  <button id="open-config" type="button" class="designer-config-link" aria-haspopup="dialog" aria-controls="run-config-dialog">Full run configuration</button>
                   <button id="close-inspector" type="button" class="btn btn-secondary btn-sm designer-drawer-close" aria-label="Close node settings">Close</button>
                 </div>
               </div>
@@ -97,7 +107,7 @@
           </section>
           <section class="panel designer-debug" aria-label="Execution debugger">
             <div class="panel-header debug-heading">
-              <h2>Execution</h2><span id="run-status" class="config-status" role="status">Ready</span>
+              <h2>Execution</h2><span id="run-status" class="config-status" role="status">Ready</span><span id="run-duration" class="config-status"></span>
               <div class="designer-actions">
                 <button id="debug-step" type="button" class="btn btn-secondary btn-sm" disabled>Next node</button>
                 <button id="debug-continue" type="button" class="btn btn-secondary btn-sm" disabled>Continue</button>
@@ -113,19 +123,85 @@
               <div class="debug-details">
                 <p id="trace-version" class="config-status" hidden></p>
                 <div id="step-heading" class="config-status">Select an execution step</div>
-                <section id="step-model-request" aria-labelledby="step-model-heading" hidden>
-                  <h3 id="step-model-heading" class="config-group-label">Model request</h3><pre id="step-model-input">—</pre>
+                <div class="debug-tabs" role="tablist" aria-label="Execution details">
+                  <button type="button" id="debug-tab-output" role="tab" aria-controls="debug-panel-output" aria-selected="true">Output</button>
+                  <button type="button" id="debug-tab-input" role="tab" aria-controls="debug-panel-input" aria-selected="false" tabindex="-1">Input</button>
+                  <button type="button" id="debug-tab-model" role="tab" aria-controls="debug-panel-model" aria-selected="false" tabindex="-1">Model request</button>
+                  <button type="button" id="debug-tab-raw" role="tab" aria-controls="debug-panel-raw" aria-selected="false" tabindex="-1">Raw JSON</button>
+                </div>
+                <section id="debug-panel-output" role="tabpanel" aria-labelledby="debug-tab-output" tabindex="0">
+                  <div class="debug-output">
+                    <pre id="step-readable-output">Run or step through a workflow to see its output.</pre>
+                    <button type="button" id="copy-step-output" class="btn btn-secondary btn-sm" disabled>Copy</button>
+                  </div>
+                  <span id="copy-step-feedback" class="config-status" role="status"></span>
                 </section>
-                <h3 class="config-group-label">Resolved input and settings</h3><pre id="step-input">—</pre>
-                <h3 class="config-group-label">Output and supporting information</h3><pre id="step-output">—</pre>
-                <h3 class="config-group-label">Run result</h3><pre id="run-result">—</pre>
+                <section id="debug-panel-input" role="tabpanel" aria-labelledby="debug-tab-input" tabindex="0" hidden>
+                  <h3 class="config-group-label">Resolved input and settings</h3><pre id="step-input">—</pre>
+                </section>
+                <section id="debug-panel-model" role="tabpanel" aria-labelledby="debug-tab-model" tabindex="0" hidden>
+                  <pre id="step-model-input">No model request recorded for this step.</pre>
+                </section>
+                <section id="debug-panel-raw" role="tabpanel" aria-labelledby="debug-tab-raw" tabindex="0" hidden>
+                  <h3 class="config-group-label">Step output and supporting information</h3><pre id="step-output">—</pre>
+                  <h3 class="config-group-label">Run result</h3><pre id="run-result">—</pre>
+                </section>
               </div>
             </div>
           </section>
         </div>
       </main>
     </div>
+    <aside id="designer-tour" class="designer-tour" aria-labelledby="designer-tour-title" hidden>
+      <header class="designer-tour-header">
+        <div>
+          <p id="designer-tour-progress" class="config-status"></p>
+          <h2 id="designer-tour-title" tabindex="-1"></h2>
+        </div>
+        <button id="close-designer-tour" type="button" class="btn btn-secondary modal-close" aria-label="Close designer tour">×</button>
+      </header>
+      <div id="designer-tour-copy" class="designer-tour-copy"></div>
+      <footer class="designer-tour-actions">
+        <button id="previous-designer-tour-step" type="button" class="btn btn-secondary btn-sm">Back</button>
+        <button id="next-designer-tour-step" type="button" class="btn btn-primary btn-sm">Next</button>
+      </footer>
+    </aside>
+    <template data-designer-tour-step data-title="Build a two-node chain" data-targets="#node-palette .palette-node|#show-library">
+      <p>Use <strong>New</strong> for a blank design. Add two <strong>Text template</strong> nodes from the <strong>Node Library</strong>. On mobile, tap <strong>Add node</strong> each time.</p>
+      <p>Each node uses the previous output. The first uses <strong>Test input</strong>.</p>
+    </template>
+    <template data-designer-tour-step data-title="Edit the two templates" data-targets="#node-inspector [data-input-template]|#node-inspector|#show-inspector">
+      <p>Select each node in order. Set its <strong>Label</strong> and <strong>Advanced input template</strong>.</p>
+      <p><strong>Greeting</strong> · <code>Hello, {{input.text}}!</code></p>
+      <p><strong>Preview</strong> · <code>Preview: {{node_1.text}}</code></p>
+    </template>
+    <template data-designer-tour-step data-title="Save and start a test run" data-targets="#test-input">
+      <p>In <strong>Technique details</strong>, name the workflow <strong>Greeting practice</strong>. Click <strong>Save design</strong>, then <strong>Save as is</strong>.</p>
+      <p>Enter <code>Sam</code> in <strong>Test input</strong>, then click <strong>Step through</strong>.</p>
+    </template>
+    <template data-designer-tour-step data-title="Inspect each step" data-targets=".debug-heading">
+      <p>Open <strong>Input</strong> to inspect Greeting while paused. Click <strong>Next node</strong> to run Greeting and pause at Preview.</p>
+      <p>Click <strong>Next node</strong> again and open <strong>Output</strong>. It should read <code>Preview: Hello, Sam!</code>.</p>
+    </template>
+    <template data-designer-tour-step data-title="Finish or stop before trying another input" data-targets=".debug-heading">
+      <p><strong>Continue</strong> runs the rest. <strong>Pause</strong> waits for the next node boundary. <strong>Stop</strong> cancels after any in-flight model call returns.</p>
+      <p>The active run keeps its starting input. Once it finishes or is canceled, change <strong>Test input</strong> and start again.</p>
+    </template>
+    <template data-designer-tour-step data-title="Configure a model-backed node" data-targets="#open-config|#show-inspector">
+      <p>For a node such as <strong>Translate</strong>, select its <strong>Model</strong> or use <strong>+</strong> to add a profile. <strong>Full run configuration</strong> shows all roles.</p>
+      <p>Check <strong>Model request</strong> in the debugger to see what the node will send.</p>
+    </template>
     <dialog id="designer-editor-drawer" class="designer-editor-drawer"></dialog>
+    <dialog id="save-scoring-dialog" class="modal designer-config-dialog" aria-labelledby="save-scoring-title" aria-describedby="save-scoring-message">
+      <form method="dialog">
+        <div class="modal-header"><h2 id="save-scoring-title">Review workflow scoring</h2></div>
+        <div class="modal-body"><p id="save-scoring-message"></p></div>
+        <div class="modal-actions designer-dialog-actions">
+          <button class="btn btn-secondary" value="edit" autofocus>Keep editing</button>
+          <button class="btn btn-primary" value="save">Save as is</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="designer-model-profile-dialog" class="modal designer-config-dialog designer-model-dialog" aria-labelledby="new-model-title">
       <form id="new-model-form" class="designer-guide-layout">
         <div class="modal-header">
@@ -188,7 +264,7 @@
             <h3 class="config-group-label">Dataset experiment</h3>
             <div class="form-field"><label for="config-dataset">Saved dataset</label><select id="config-dataset"><option value="">Choose a dataset</option></select></div>
             <button id="run-dataset" type="button" class="btn btn-secondary btn-sm">Run dataset experiment</button>
-            <p class="inspector-help">Add Target and Judge nodes to include scored outcomes in the experiment report.</p>
+            <p id="dataset-scoring-status" class="inspector-help"></p>
           </div>
           <p id="config-status" class="config-status" role="status"></p>
         </div>

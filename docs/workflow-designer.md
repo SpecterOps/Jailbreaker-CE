@@ -3,6 +3,9 @@
 Open **Workflow Designer** from the shared sidebar. Drag library nodes into any
 position in the sequential chain, or click to append them. Drag a node's grip
 to reorder it; Move up and Move down buttons provide keyboard alternatives.
+Select **Take a tour** in the header to build and debug a two-node text example.
+Each step scrolls to the relevant editor controls. The example runs without a
+model profile.
 On narrower screens, use **Add node** to open the library and select a node in
 the chain to open **Node settings**.
 Each node receives the previous node's output; the first receives test or dataset
@@ -117,6 +120,10 @@ same profiles and rejects changes to their pinned model identities.
 
 ## Execution and inspection
 
+Use **Technique details** above **Test input** to change the design’s **Name**
+and **Description**. **Search nodes** filters services, reusable workflows, and
+built-in techniques in the library.
+
 Enter **Test input** beside the run controls. **Run** executes the saved
 workflow. **Step through** pauses before each workflow node.
 Use **Next node** to execute the paused step, **Continue** to run automatically,
@@ -126,8 +133,10 @@ minutes. Closing the browser leaves execution active, and its run URL reopens
 the trace. If the design was edited after the run, the trace shows the version
 that produced it.
 
-Every step records resolved input, configuration, model identities, output,
-supporting metadata, duration, and failures. Model call, Translate, and
+Choose a step in **Execution** and use **Output** for its readable text,
+**Input** for resolved settings, and **Raw JSON** for step output and the full
+run result. Every step records configuration, model identities, supporting
+metadata, duration, and failures. Model call, Translate, and
 Structured output show their prepared messages under **Model request**, including
 the translation instruction or JSON schema where applicable. Structured output
 validates the response against its schema after the provider returns. Reusable
@@ -160,6 +169,15 @@ page. Experiments pin the full workflow, child definitions, and run settings.
 Target and Judge nodes supply the existing scoring and report contracts. Pure
 transformation runs have no official model score. Dataset evidence links to the
 run's node trace.
+
+The Dashboard and Experiments keep all saved workflows visible. To run from
+those pickers, the chain must end with a Target and a Judge that evaluates its
+response. Trailing Text template, Encode, and Structured output nodes are
+allowed. Ineligible workflows display the reason and an **Edit workflow** link.
+
+The designer shows the same warning just below **Clear all** in the
+**Sequential Chain** panel. When saving, you can keep editing or save the
+workflow as is. Unscored workflows can still run in the designer.
 
 Compatible older single-shot definitions open as editable workflow copies.
 Existing iterative definitions retain their previous editor and execution path.

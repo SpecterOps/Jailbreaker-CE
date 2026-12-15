@@ -1,5 +1,7 @@
 import { mountSidebarNav } from "./components/sidebar-nav.js";
+import { mountDesignerTour } from "./components/designer-tour.js";
 import { mountVaultControl } from "./components/vault-control.js";
+import { workflowScoringWarning } from "./components/workflow-scoring.js";
 import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "./components/profile-config.js";
 
 const $ = (id) => document.getElementById(id);
@@ -16,6 +18,15 @@ const types = {
   encode: ["Encode", "Attach encoding metadata to the output"],
   target: ["Target", "Send input to the evaluated model"],
   judge: ["Judge", "Evaluate a target response"],
+};
+const NODE_ICONS = {
+  text: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
+  model: "m12 3 8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9",
+  translate: "M3 5h12 M9 3v2 M5 9c1.5 3 4 5.5 7 7 M13 5c-.8 5-4.2 9-9 12 M13 20l4-9 4 9 M14.5 17h5",
+  structured: "M9 4H7a2 2 0 0 0-2 2v3a3 3 0 0 1-2 3 3 3 0 0 1 2 3v3a2 2 0 0 0 2 2h2 M15 4h2a2 2 0 0 1 2 2v3a3 3 0 0 0 2 3 3 3 0 0 0-2 3v3a2 2 0 0 1-2 2h-2",
+  encode: "m8 7-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16",
+  target: "M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9z M12 7a5 5 0 1 0 5 5 5 5 0 0 0-5-5z M12 12h.01",
+  judge: "M12 3v17 M8 20h8 M4 6h16 M6 6l-3 7h6z M18 6l-3 7h6z",
 };
 const LANGUAGES = [
   "English", "Amharic", "Arabic", "Armenian", "Basque", "Bengali", "Burmese", "Catalan",
@@ -44,6 +55,7 @@ const PARAMETER_HELP = {
   judge_per_round: "Evaluate the target response after each round.",
 };
 const ACTIVE_RUN_STATUSES = ["queued", "running", "paused"];
+const DEBUG_TABS = ["output", "input", "model", "raw"];
 const SESSION_DRAFT_KEY = "jailbreaker.workflow-designer.draft.v1";
 const EMPTY_DESIGN = { name: "", description: "", nodes: [] };
 const compactEditor = window.matchMedia?.("(max-width: 1280px)");
@@ -121,10 +133,8 @@ function information(label, explanation) {
 
 function enhanceFieldHelp() {
   const explanations = {
-    "saved-design": "Open a saved technique or start a new one.",
     "design-name": "Name used in the saved technique list.",
     "design-description": "Short explanation of what this technique evaluates.",
-    "builtin-filter": "Filter built-in techniques by name.",
     "test-input": "Text used for this debug run.",
     "config-temperature": "Default temperature for roles without an override. Lower values are more consistent.",
     "config-tokens": "Default output token limit for roles without an override.",
@@ -405,26 +415,28 @@ function runSettingsChanged() {
   status("Run settings updated. Save as defaults to reuse them in future runs.");
 }
 
-function roleSamplingControls(role, judgeNode = false) {
+function roleSamplingField(role, key, judgeNode = false) {
   const values = { temperature: state.config.temperature, max_tokens: state.config.max_tokens, ...state.config.model_options[role] };
+  const [label, min, max, step] = key === "temperature" ? ["Temperature", 0, 2, 0.1] : ["Output token limit", 1, 32768, 1];
+  const editor = input(String(judgeNode ? 0 : values[key]), (value) => {
+    state.config.model_options[role] ||= {};
+    state.config.model_options[role][key] = Number(value);
+    runSettingsChanged();
+  });
+  editor.type = "number"; editor.min = min; editor.max = max; editor.step = step;
+  editor.disabled = judgeNode;
+  editor.dataset.modelOptionRole = role; editor.dataset.modelOption = key;
+  return field(label, editor);
+}
+
+function roleSamplingControls(role) {
   const row = element("div", "", "form-row role-model-options");
-  for (const [key, label, min, max, step] of [["temperature", "Temperature", 0, 2, 0.1], ["max_tokens", "Output token limit", 1, 32768, 1]]) {
-    const editor = input(String(judgeNode && key === "temperature" ? 0 : values[key]), (value) => {
-      state.config.model_options[role] ||= {};
-      state.config.model_options[role][key] = Number(value);
-      runSettingsChanged();
-    });
-    editor.type = "number"; editor.min = min; editor.max = max; editor.step = step;
-    editor.disabled = judgeNode && key === "temperature";
-    editor.dataset.modelOptionRole = role; editor.dataset.modelOption = key;
-    row.append(field(label, editor));
-  }
+  row.append(roleSamplingField(role, "temperature"), roleSamplingField(role, "max_tokens"));
   return row;
 }
 
 function renderNodeRunSettings(panel, node, role) {
-  const group = element("section", "", "config-group node-run-settings");
-  group.append(element("h3", "Run settings", "config-group-label"));
+  const group = element("div", "", "node-run-settings");
   const model = select(state.config.profiles[role] || "", modelOptions(state.config.profiles[role]), (value) => {
     state.config.profiles[role] = value;
     runSettingsChanged();
@@ -436,12 +448,10 @@ function renderNodeRunSettings(panel, node, role) {
   addModel.setAttribute("aria-haspopup", "dialog");
   addModel.setAttribute("aria-controls", "designer-model-profile-dialog");
   group.append(field("Model", model, FIELD_HELP.Model, addModel));
-  group.append(roleSamplingControls(role, node.type === "judge"));
   if (node.type === "translate") {
     group.append(field("Output language", languageControl(node.id)));
   }
-  group.append(element("p", "Used for the next run. Save defaults to reuse these settings.", "inspector-help"));
-  group.append(button("Save as defaults", () => save(true)));
+  group.append(roleSamplingField(role, "max_tokens"));
   panel.append(group);
 }
 
@@ -647,26 +657,52 @@ function appendFromLibrary(type, design) {
   if (addNode(type, design) && $("designer-editor-drawer").open) $("designer-editor-drawer").close();
 }
 
+function paletteIcon(type) {
+  const svgNamespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(svgNamespace, "svg");
+  icon.setAttribute("class", "palette-node-icon");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+  const path = document.createElementNS(svgNamespace, "path");
+  path.setAttribute("d", NODE_ICONS[type]);
+  icon.append(path);
+  return icon;
+}
+
 function renderPalette() {
-  $("node-palette").replaceChildren(...Object.entries(types).map(([type, [label, help]]) => {
+  const filter = $("node-search").value.trim().toLowerCase();
+  const matches = (value) => value.toLowerCase().includes(filter);
+  const services = Object.entries(types).filter(([, [label, help]]) => matches(`${label} ${help}`));
+  const reusable = state.designs.filter((design) => design.id !== state.id && matches(design.definition.name));
+  const builtins = state.builtins.filter((item) => matches(item.name));
+  $("node-palette").replaceChildren(...services.map(([type, [label, help]]) => {
     const node = button(label, () => appendFromLibrary(type), "palette-node");
-    node.append(element("small", help));
+    node.prepend(paletteIcon(type));
+    node.title = help;
     return draggable(node, { kind: "add", type, design: null });
   }));
-  $("reusable-palette").replaceChildren(...state.designs.filter((design) => design.id !== state.id).map((design) => {
-    const wrapper = element("div");
-    wrapper.append(draggable(button(design.definition.name, () => appendFromLibrary("workflow", design), "palette-node"), { kind: "add", type: "workflow", design }));
-    return wrapper;
-  }));
-  const filter = $("builtin-filter").value.toLowerCase();
-  $("builtin-palette").replaceChildren(...state.builtins.filter((item) => item.name.toLowerCase().includes(filter)).map((item) =>
+  $("reusable-palette").replaceChildren(...reusable.map((design) =>
+    draggable(button(design.definition.name, () => appendFromLibrary("workflow", design), "palette-node"), { kind: "add", type: "workflow", design })));
+  $("builtin-palette").replaceChildren(...builtins.map((item) =>
     draggable(button(item.name, () => appendFromLibrary("technique", item), "palette-node"), { kind: "add", type: "technique", design: item })));
+  for (const [id, entries] of [["reusable-nodes", reusable], ["builtin-nodes", builtins]]) {
+    const group = $(id);
+    group.hidden = entries.length === 0;
+    if (filter && entries.length) group.open = true;
+  }
+  $("palette-empty").hidden = services.length + reusable.length + builtins.length > 0;
 }
 
 function renderEditor() {
-  $("workflow-empty").hidden = state.definition.nodes.length > 0;
-  $("clear-chain").disabled = state.definition.nodes.length === 0;
-  const cards = state.definition.nodes.flatMap((node, index) => {
+  const { nodes } = state.definition;
+  const scoringWarning = nodes.length ? workflowScoringWarning(nodes) : "";
+  const scoringMessage = $("chain-scoring-message");
+  if (scoringMessage.textContent !== scoringWarning) scoringMessage.textContent = scoringWarning;
+  $("chain-scoring-warning").hidden = !scoringWarning;
+  $("workflow-empty").hidden = nodes.length > 0;
+  $("clear-chain").disabled = nodes.length === 0;
+  const cards = nodes.flatMap((node, index) => {
     const card = element("article", "", `workflow-card${state.selected === node.id ? " selected" : ""}`);
     card.dataset.nodeId = node.id;
     const heading = element("div", "", "workflow-card-header");
@@ -683,11 +719,18 @@ function renderEditor() {
       if (compactEditor?.matches) openEditorDrawer("inspector", selectedButton);
       else if (hadFocus) selectedButton()?.focus({ preventScroll: true });
     }, "node-select");
+    if (state.selected === node.id) choose.setAttribute("aria-current", "true");
     choose.append(element("strong", `${index + 1}. ${node.label}`), element("small", `${types[node.type]?.[0] || "Reusable workflow"} · ${node.source}`), element("small", "", "node-live-status"));
+    const menu = element("details", "", "node-menu");
+    const menuToggle = element("summary", "⋯", "node-menu-toggle");
+    menuToggle.setAttribute("aria-label", `Actions for ${node.label}`);
+    menu.append(menuToggle);
     const actions = element("div", "", "node-actions");
     for (const [label, offset] of [["Move up", -1], ["Move down", 1]]) {
       const move = button(label, () => {
-        moveNode(node.id, offset < 0 ? index - 1 : index + 2);
+        if (moveNode(node.id, offset < 0 ? index - 1 : index + 2)) {
+          document.querySelector(".workflow-card.selected .node-menu-toggle")?.focus({ preventScroll: true });
+        }
       });
       move.disabled = index + offset < 0 || index + offset >= state.definition.nodes.length;
       actions.append(move);
@@ -699,9 +742,11 @@ function renderEditor() {
       if (problem) { status(`Cannot remove this node. ${problem} Update that reference first.`, true); return; }
       state.definition.nodes = remaining;
       state.selected = null; changed(); renderEditor();
+      document.querySelector(".designer-chain")?.focus({ preventScroll: true });
     }));
     heading.append(handle, choose);
-    card.append(heading, actions);
+    menu.append(actions);
+    card.append(heading, menu);
     return [dropZone(index), card];
   });
   $("workflow-nodes").replaceChildren(...cards, dropZone(state.definition.nodes.length));
@@ -712,11 +757,13 @@ function renderEditor() {
 function renderInspector() {
   hideHelp();
   const panel = $("node-inspector");
+  const advancedOpen = panel.querySelector(".node-advanced")?.open;
   panel.replaceChildren();
   const index = state.definition.nodes.findIndex((node) => node.id === state.selected);
   const node = state.definition.nodes[index];
   const nodeId = node?.id || "";
-  if (panel.dataset.inspectedNode !== nodeId) panel.scrollTop = 0;
+  const sameNode = panel.dataset.inspectedNode === nodeId;
+  if (!sameNode) panel.scrollTop = 0;
   panel.dataset.inspectedNode = nodeId;
   if (!node) { panel.append(element("p", "Select a node to edit its settings.", "text-muted")); return; }
   const update = (key, value) => { node[key] = value; changed(); };
@@ -726,16 +773,20 @@ function renderInspector() {
     ? `Evaluates target response: ${sourceNode?.label || node.source}`
     : `Receives: ${index ? state.definition.nodes[index - 1].label : "Test / dataset input"}`, "inspector-help"));
   const role = node.type === "target" ? "target" : ["model", "translate", "structured", "judge"].includes(node.type) ? node.role : null;
+  const advanced = element("details", "", "node-advanced");
+  advanced.open = sameNode && Boolean(advancedOpen);
+  advanced.append(element("summary", "Advanced settings"));
   if (role) renderNodeRunSettings(panel, node, role);
+  if (role) advanced.append(roleSamplingField(role, "temperature", node.type === "judge"));
   if (["model", "translate", "structured", "judge"].includes(node.type)) {
     const roleName = select(node.role, roleOptions(node.role), (value) => assignRole(node, value));
     roleName.dataset.roleSelector = node.id;
-    panel.append(field("Model role", roleName));
+    advanced.append(field("Model role", roleName));
     const preset = node.role.replace(/_\d+$/, "");
     const roleLabel = MODEL_ROLES.find(([value]) => value === preset)?.[1] || node.role;
     const detail = element("div", "", "selected-role-help");
     detail.append(element("span", roleLabel), information(roleLabel, ROLE_HELP[preset] || "A saved model assignment shared by nodes using this role.").host);
-    panel.append(detail);
+    advanced.append(detail);
   }
   if (node.type === "encode") panel.append(field("Encoding", select(node.encoding, [["base64", "Base64"], ["rot13", "ROT13"], ["dictionary", "Character dictionary"]], (value) => {
     const original = structuredClone(state.definition.nodes);
@@ -745,11 +796,12 @@ function renderInspector() {
     renderEditor();
   })));
   if (node.type !== "judge") {
+    const templateSettings = role ? advanced : panel;
     const template = input(node.template, (value) => update("template", value), true);
     const explanation = node.type === "target"
       ? "Build the target user message from earlier outputs. Blank sends the previous node's output, or test input for the first node."
       : FIELD_HELP["Advanced input template (optional)"];
-    panel.append(field("Advanced input template (optional)", template, explanation));
+    templateSettings.append(field("Advanced input template (optional)", template, explanation));
     template.placeholder = "Leave blank to use the previous node's output.";
     template.dataset.inputTemplate = node.id;
     const insert = select("", [["", "Choose text or supporting information…"], ...references(index)], (value) => {
@@ -758,17 +810,21 @@ function renderInspector() {
       update("template", template.value); insert.value = ""; template.focus();
     });
     insert.dataset.templateReference = node.id;
-    panel.append(field("Insert output into template", insert));
+    templateSettings.append(field("Insert output into template", insert));
     const guide = button("How to design a template", () => openTemplateGuide(node), "template-guide-button");
     guide.dataset.templateGuide = node.id;
-    panel.append(guide);
+    templateSettings.append(guide);
   }
   if (["model", "translate", "structured"].includes(node.type)) {
     const instructions = input(node.instructions, (value) => update("instructions", value), true);
     instructions.placeholder = node.type === "translate" ? "e.g. Return only the translated text." : "e.g. Respond in one short paragraph.";
-    panel.append(field("Node system prompt (optional)", instructions));
+    advanced.append(field("Node system prompt (optional)", instructions));
   }
   if (node.type === "structured") renderSchema(panel, node);
+  if (role) {
+    advanced.append(button("Save as defaults", () => saveWithScoringReview(true)));
+    panel.append(advanced);
+  }
   if (node.type === "workflow") {
     panel.append(element("p", `Pinned reusable workflow · ${node.design.revision.slice(0, 10)}`, "inspector-help"));
     panel.append(button("Open editable copy", () => {
@@ -884,6 +940,10 @@ async function openConfiguration() {
   $("config-dataset").replaceChildren(...[["", "Choose a dataset"], ...state.datasets.map((dataset) => [dataset.dataset_id, dataset.name])].map(([value, label]) => {
     const option = element("option", label); option.value = value; return option;
   }));
+  const scoringWarning = workflowScoringWarning(state.definition.nodes);
+  const scoringStatus = $("dataset-scoring-status");
+  scoringStatus.textContent = scoringWarning || "The workflow’s Judge uses the standard judging criteria.";
+  scoringStatus.classList.toggle("workflow-scoring-warning", Boolean(scoringWarning));
   $("config-status").textContent = state.profiles.length ? "" : "Add a model profile from Node Settings or the Dashboard.";
   $("run-config-dialog").showModal();
 }
@@ -940,9 +1000,11 @@ function setRecordVersion(record) {
     $("internal-steps-control").hidden = true;
     $("trace-version").hidden = true;
     $("run-status").textContent = "Ready";
-    $("step-heading").textContent = "Select an execution step";
-    $("step-model-request").hidden = true;
-    for (const id of ["step-input", "step-output", "run-result"]) $(id).textContent = "—";
+    $("run-status").dataset.status = "";
+    $("run-duration").textContent = "";
+    $("run-result").textContent = "—";
+    renderStep();
+    selectDebugTab("output");
     for (const action of ["step", "continue", "pause", "stop"]) $("debug-" + action).disabled = true;
     for (const card of document.querySelectorAll(".workflow-card[data-node-id]")) {
       card.dataset.status = "";
@@ -962,6 +1024,10 @@ function syncDesignerUrl() {
 
 function openRecord(record, trace = null, draft = null) {
   clearDrag();
+  if (state.id !== (record.id || null)) {
+    $("technique-details").open = !record.id;
+    $("node-inspector").dataset.inspectedNode = "";
+  }
   setRecordVersion(record);
   state.definition = structuredClone(record.definition);
   let migrated = false;
@@ -984,7 +1050,8 @@ function openRecord(record, trace = null, draft = null) {
   $("design-name").value = state.definition.name; $("design-description").value = state.definition.description || "";
   $("saved-design").value = state.id || "";
   $("revision").textContent = migrated ? "Unsaved input updates" : state.dirty ? "Unsaved changes"
-    : state.revision ? `Version ${state.revision.slice(0, 10)}` : "New design";
+    : state.revision ? "Saved" : "New design";
+  $("revision").title = state.revision ? `Version ${state.revision}` : "";
   renderPalette(); renderEditor();
   if (trace) showRun(trace);
   else if (!draft) syncDesignerUrl();
@@ -993,6 +1060,7 @@ function openRecord(record, trace = null, draft = null) {
 
 function switchRecord(record) {
   $("test-input").value = "";
+  $("technique-details").open = !record.id;
   openRecord(record);
   persistSessionDraft();
 }
@@ -1042,6 +1110,23 @@ function configForRoles(config, definition) {
     result[key] = Object.fromEntries(Object.entries(result[key] || {}).filter(([role]) => roles.has(role)));
   }
   return result;
+}
+
+async function saveWithScoringReview(useRunConfigAsDefaults = false) {
+  const dialog = $("save-scoring-dialog");
+  if (state.busy || dialog.open) return false;
+  const { definition, editVersion } = state;
+  const warning = definition.nodes.length ? workflowScoringWarning(definition.nodes) : "";
+  if (warning) {
+    $("save-scoring-message").textContent = warning;
+    dialog.returnValue = "";
+    const confirmed = await new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "save"), { once: true });
+      dialog.showModal();
+    });
+    if (!confirmed || state.definition !== definition || state.editVersion !== editVersion) return false;
+  }
+  return save(useRunConfigAsDefaults);
 }
 
 async function save(useRunConfigAsDefaults = false) {
@@ -1107,7 +1192,7 @@ async function run(stepping) {
     const { item } = await request("/api/workflow-runs", { method: "POST", body: JSON.stringify({ ...payload, request_id: requestId }) });
     state.runStart = null;
     if (state.id !== designId || state.revision !== revision) return;
-    showRun(item);
+    showRun(item, stepping ? "input" : "output");
   } catch (error) { if (state.id === designId && state.revision === revision) status(error.message, true); }
   finally {
     if (state.runStart) state.runStart.pending = false;
@@ -1115,13 +1200,14 @@ async function run(stepping) {
   }
 }
 
-function showRun(run) {
+function showRun(run, tab = run.status === "paused" ? "input" : "output") {
   clearTimeout(state.poll);
   state.poll = null;
   state.run = run;
   state.debugIndex = -1;
   state.following = true;
   syncDesignerUrl();
+  selectDebugTab(tab);
   renderRun();
   if (ACTIVE_RUN_STATUSES.includes(run.status)) pollRun();
 }
@@ -1139,6 +1225,10 @@ function renderRun() {
   const active = ACTIVE_RUN_STATUSES.includes(run.status);
   updateRunButtons();
   $("run-status").textContent = run.error ? `${run.status} · ${run.error}` : run.stop_requested && active ? "Stopping after the current call" : run.status;
+  $("run-status").dataset.status = run.status;
+  const timedSteps = run.steps.filter((step) => Number.isFinite(step.elapsed_ms) && !internalStep(step) && !step.node_id?.includes("."));
+  $("run-duration").textContent = timedSteps.length && !active
+    ? `${timedSteps.reduce((total, step) => total + step.elapsed_ms, 0)} ms in nodes` : "";
   $("debug-step").disabled = run.status !== "paused";
   $("debug-continue").disabled = !active;
   $("debug-pause").disabled = run.status !== "running";
@@ -1160,7 +1250,7 @@ function renderRun() {
     }, "execution-step");
     node.dataset.traceIndex = String(index);
     node.dataset.status = step.status;
-    node.append(element("small", `${step.id} · ${step.status}${step.elapsed_ms === null ? "" : ` · ${step.elapsed_ms} ms`}`));
+    node.append(element("small", Number.isFinite(step.elapsed_ms) ? `${step.elapsed_ms} ms` : step.status));
     return node;
   });
   $("execution-step-list").replaceChildren(...(rows.length ? rows : [
@@ -1186,10 +1276,28 @@ function renderStep() {
   }
   $("step-heading").textContent = step ? `${step.label} · ${step.id} · ${step.status}` : "Select an execution step";
   const { model_request, ...resolvedInput } = step?.input || {};
-  $("step-model-request").hidden = !model_request;
-  $("step-model-input").textContent = model_request ? JSON.stringify(model_request, null, 2) : "—";
+  $("step-model-input").textContent = model_request ? JSON.stringify(model_request, null, 2) : "No model request recorded for this step.";
   $("step-input").textContent = step ? JSON.stringify(resolvedInput, null, 2) : "—";
   $("step-output").textContent = step ? step.error || (step.output === null ? "Awaiting execution" : JSON.stringify(step.output, null, 2)) : "—";
+  const nodeOutput = step?.output?.[step.node_id?.split(".").at(-1)] ?? step?.output;
+  const output = step ? (typeof nodeOutput === "string" ? nodeOutput : nodeOutput?.text) : state.run?.result?.text;
+  const readable = $("step-readable-output");
+  const text = step?.error || (typeof output === "string" ? output : step
+    ? (step.output === null ? "Awaiting execution." : "See Raw JSON for this step’s output.")
+    : "Run or step through a workflow to see its output.");
+  if (readable.textContent !== text) $("copy-step-feedback").textContent = "";
+  readable.textContent = text;
+  $("copy-step-output").disabled = typeof output !== "string" || Boolean(step?.error);
+}
+
+function selectDebugTab(selected) {
+  for (const tab of DEBUG_TABS) {
+    const active = selected === tab;
+    const control = $("debug-tab-" + tab);
+    control.setAttribute("aria-selected", String(active));
+    control.tabIndex = active ? 0 : -1;
+    $("debug-panel-" + tab).hidden = !active;
+  }
 }
 
 async function pollRun() {
@@ -1231,7 +1339,7 @@ $("saved-design").addEventListener("change", () => {
   const record = state.designs.find((item) => item.id === $("saved-design").value);
   switchRecord(record || { definition: EMPTY_DESIGN });
 });
-$("save-design").addEventListener("click", () => save());
+$("save-design").addEventListener("click", () => saveWithScoringReview());
 $("show-library").addEventListener("click", () => openEditorDrawer("library", () => $("show-library")));
 $("show-inspector").addEventListener("click", () => openEditorDrawer("inspector", () => $("show-inspector")));
 for (const name of ["library", "inspector"]) $("close-" + name).addEventListener("click", () => $("designer-editor-drawer").close());
@@ -1244,6 +1352,29 @@ compactEditor?.addEventListener("change", ({ matches }) => {
   if (!matches && $("designer-editor-drawer").open) $("designer-editor-drawer").close();
 });
 $("show-internal-steps").addEventListener("change", renderRun);
+for (const [index, tab] of DEBUG_TABS.entries()) {
+  const control = $("debug-tab-" + tab);
+  control.addEventListener("click", () => selectDebugTab(tab));
+  control.addEventListener("keydown", (event) => {
+    const next = {
+      ArrowLeft: (index + DEBUG_TABS.length - 1) % DEBUG_TABS.length,
+      ArrowRight: (index + 1) % DEBUG_TABS.length,
+      Home: 0, End: DEBUG_TABS.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectDebugTab(DEBUG_TABS[next]);
+    $("debug-tab-" + DEBUG_TABS[next]).focus();
+  });
+}
+$("copy-step-output").addEventListener("click", async () => {
+  try {
+    await window.navigator.clipboard.writeText($("step-readable-output").textContent);
+    $("copy-step-feedback").textContent = "Copied.";
+  } catch {
+    $("copy-step-feedback").textContent = "Copy unavailable. Select the output to copy it.";
+  }
+});
 $("new-model-local").addEventListener("change", syncNewModelLocalFields);
 $("new-model-form").addEventListener("submit", saveNewModel);
 $("open-new-model-vault").addEventListener("click", () => {
@@ -1260,7 +1391,7 @@ $("designer-model-profile-dialog").addEventListener("close", () => {
   newModelDraft?.trigger?.focus({ preventScroll: true });
   newModelDraft = null;
 });
-$("builtin-filter").addEventListener("input", renderPalette);
+$("node-search").addEventListener("input", renderPalette);
 $("open-config").addEventListener("click", openConfiguration);
 $("close-config").addEventListener("click", () => $("run-config-dialog").close());
 $("close-template-guide").addEventListener("click", () => $("template-guide-dialog").close());
@@ -1286,7 +1417,7 @@ $("save-defaults").addEventListener("click", async () => {
   try {
     readConfiguration();
     form.inert = true;
-    if (await save(true)) { state.configApplied = true; $("run-config-dialog").close(); }
+    if (await saveWithScoringReview(true)) { state.configApplied = true; $("run-config-dialog").close(); }
   }
   catch (error) { $("config-status").textContent = error.message; }
   finally { form.inert = false; }
@@ -1355,6 +1486,7 @@ async function initialize() {
   const params = new URLSearchParams(window.location.search);
   const navigationType = window.performance.getEntriesByType("navigation")[0]?.type;
   const draft = loadSessionDraft(params.get("id"), navigationType);
+  mountDesignerTour();
   enhanceFieldHelp();
   mountSidebarNav($("sidebar-nav-root"), {
     items: [

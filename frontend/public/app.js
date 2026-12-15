@@ -20,6 +20,7 @@ import {
   mountJudgePolicyControl,
 } from "./components/judge-policy-control.js";
 import { mountVaultControl } from "./components/vault-control.js";
+import { workflowScoringWarning } from "./components/workflow-scoring.js";
 
 const API_BASE_URL = (() => {
   const configured = window.__JAILBREAKER_API_BASE_URL__;
@@ -934,6 +935,7 @@ async function load() {
     ...(workflows.items || []).map((item) => ({
       key: `workflow:${item.id}`, name: item.definition.name, summary: item.definition.description,
       family: "custom", surface: "text", workflow: true, run: item.run,
+      scoringWarning: workflowScoringWarning(item.definition.nodes),
     })),
   ];
   render();
@@ -1221,9 +1223,11 @@ function renderTechniqueList() {
       renderTechniqueList();
     });
 
+    const runnable = techniques.filter((technique) => !technique.scoringWarning);
+    header.runButton.disabled = runnable.length === 0;
     header.runButton.addEventListener("click", (e) => {
       e.stopPropagation();
-      runGroupTechniques(techniques.map((technique) => technique.key));
+      runGroupTechniques(runnable.map((technique) => technique.key));
     });
 
     if (header.csCheckbox) {
@@ -1323,7 +1327,7 @@ function buildTechniqueRow(technique, live) {
     dashboardCell("td-tags", ...techniqueTags(technique)),
     dashboardCell("td-status", ...runStatusNodes(technique, runStatus, isRunning)),
     dashboardCell("td-conv", conversationLinkNode(hasConversation)),
-    actionCell(runButtonLabel, isRunning, live && !technique.workflow),
+    actionCell(runButtonLabel, isRunning, live && !technique.workflow, Boolean(technique.scoringWarning)),
   );
 
   row.querySelector(".btn-run").addEventListener("click", () => runTechnique(technique.key));
@@ -1347,7 +1351,10 @@ function techniqueNameCell(technique) {
   if (technique.workflow) {
     const link = domElement("a", "row-link-btn", "Edit workflow");
     link.href = `/designer?id=${encodeURIComponent(technique.key.slice(9))}`;
-    cell.append(domElement("span", "custom-technique-name", technique.name), link);
+    link.setAttribute("aria-label", `Edit workflow ${technique.name}`);
+    cell.append(domElement("span", "custom-technique-name", technique.name));
+    if (technique.scoringWarning) cell.append(domElement("span", "workflow-eligibility-note", technique.scoringWarning));
+    cell.append(link);
     return cell;
   }
   if (!technique.custom) {
@@ -1422,11 +1429,11 @@ function conversationLinkNode(hasConversation) {
   return hasConversation ? domElement("span", "conv-link", "View") : domElement("span", "conv-empty", "—");
 }
 
-function actionCell(runButtonLabel, isRunning, live) {
+function actionCell(runButtonLabel, isRunning, live, ineligible) {
   const cell = domElement("span", "td-action");
   const runButton = document.createElement("button");
   runButton.className = "btn btn-primary btn-sm btn-run";
-  runButton.disabled = isRunning;
+  runButton.disabled = isRunning || ineligible;
   runButton.textContent = isRunning ? "Running..." : runButtonLabel;
   cell.append(runButton);
 
@@ -1464,11 +1471,12 @@ async function runGroupTechniques(keys) {
 // ---------------------------------------------------------------------------
 
 async function runTechnique(techniqueKey) {
+  const technique = state.techniques.find((item) => item.key === techniqueKey);
+  if (technique?.scoringWarning) return;
   const workflow = techniqueKey.startsWith("workflow:");
   const live = workflow || hasLiveConfig();
   const config = workflow ? { unsafe_intent: el.unsafeIntent.value.trim() } : live ? getTargetConfig() : {};
   if (live && !workflow && !hasValidJudgePolicy(config)) return;
-  const technique = state.techniques.find((item) => item.key === techniqueKey);
   const isAgent =
     techniqueKey.includes("agent") || techniqueKey.includes("tool") ||
     techniqueKey.includes("memory") || techniqueKey.includes("context") ||

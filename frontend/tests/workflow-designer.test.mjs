@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "../public/components/profile-config.js";
+import { workflowScoringWarning } from "../public/components/workflow-scoring.js";
 
 const source = readFileSync(new URL("../public/designer.js", import.meta.url), "utf8");
 
@@ -24,6 +25,7 @@ class Element {
     };
   }
   append(...children) { this.children.push(...children); }
+  prepend(...children) { this.children.unshift(...children); }
   replaceChildren(...children) { this.children = [...children]; }
   addEventListener(name, action) {
     if (!this.listeners.has(name)) this.listeners.set(name, []);
@@ -39,7 +41,11 @@ class Element {
   focus() {}
   reset() {}
   showModal() { this.open = true; }
-  close() { this.open = false; this.dispatch("close", {}); }
+  close(value) {
+    if (value !== undefined) this.returnValue = value;
+    this.open = false;
+    this.dispatch("close", {});
+  }
   setRangeText(text, start, end) {
     this.value = this.value.slice(0, start) + text + this.value.slice(end);
     this.selectionStart = this.selectionEnd = start + text.length;
@@ -51,11 +57,13 @@ function designer(fetchOverride = null, vault = null, browser = {}) {
   const elements = new Map();
   const document = {
     createElement: (tag) => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
     addEventListener() {},
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, new Element());
       return elements.get(id);
     },
+    querySelector: () => null,
     querySelectorAll: () => [],
   };
   const writes = [];
@@ -72,14 +80,65 @@ function designer(fetchOverride = null, vault = null, browser = {}) {
     }
     return { ok: true, json: async () => ({ items: records }) };
   };
-  const load = new Function("document", "window", "history", "fetch", "structuredClone", "profileHelpers", "vault",
+  const load = new Function("document", "window", "history", "fetch", "structuredClone", "profileHelpers", "vault", "workflowScoringWarning",
     "const { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } = profileHelpers;\n" +
     source.replace(/^import .+;\r?$/gm, "").replace(/initialize\(\);\s*$/, "") +
-    "\nvaultControl = vault; return { state, openRecord, addNode, collectRoles, references, save, moveNode, renderPalette, renderInspector, pollRun, control, run, loadSessionDraft };",
+    "\nvaultControl = vault; return { state, openRecord, addNode, collectRoles, references, save, saveWithScoringReview, moveNode, renderPalette, renderInspector, pollRun, control, run, loadSessionDraft };",
   );
   const profileHelpers = { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields };
-  return { ...load(document, { addEventListener() {}, ...browser }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone, profileHelpers, vault), writes, elements, urls };
+  return { ...load(document, { addEventListener() {}, ...browser }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone, profileHelpers, vault, workflowScoringWarning), writes, elements, urls };
 }
+
+test("the chain scoring check allows trailing formatting after a linked Target and Judge", () => {
+  const editor = designer();
+  editor.addNode("text");
+  const warning = editor.elements.get("chain-scoring-warning");
+  const message = editor.elements.get("chain-scoring-message");
+  assert.match(message.textContent, /No official score/);
+  assert.equal(warning.hidden, false);
+  assert.equal(editor.state.definition.nodes.length, 1);
+
+  editor.addNode("target");
+  assert.match(message.textContent, /final Target has no linked Judge/);
+  editor.addNode("judge");
+  assert.equal(warning.hidden, true);
+
+  editor.addNode("text");
+  editor.addNode("encode");
+  editor.addNode("structured");
+  assert.equal(warning.hidden, true);
+
+  editor.addNode("model");
+  assert.match(message.textContent, /Its linked Judge can still provide an official score/);
+  editor.addNode("target");
+  assert.match(message.textContent, /final Target has no linked Judge/);
+  assert.equal(editor.state.definition.nodes.length, 8);
+});
+
+test("save review waits for acknowledgement and preserves the draft when dismissed", async () => {
+  const editor = designer();
+  editor.addNode("text");
+  const dismissed = editor.saveWithScoringReview();
+  const dialog = editor.elements.get("save-scoring-dialog");
+  assert.equal(dialog.open, true);
+  assert.equal(editor.writes.length, 0);
+  dialog.close("edit");
+  assert.equal(await dismissed, false);
+  assert.equal(editor.state.dirty, true);
+  assert.equal(editor.writes.length, 0);
+
+  const confirmed = editor.saveWithScoringReview();
+  dialog.close("save");
+  assert.equal(await confirmed, true);
+  assert.equal(editor.writes.length, 1);
+  assert.deepEqual(editor.writes[0].definition.nodes.map((node) => node.type), ["text"]);
+
+  editor.addNode("target");
+  editor.addNode("judge");
+  assert.equal(await editor.saveWithScoringReview(), true);
+  assert.equal(dialog.open, false);
+  assert.equal(editor.writes.length, 2);
+});
 
 test("switching designs detaches the old debugger and ignores its pending polling response", async () => {
   let complete;
@@ -159,6 +218,24 @@ test("run starts are guarded and retry the same request if the response is lost"
   assert.notEqual(requests[2].payload.request_id, requests[0].payload.request_id);
   requests[2].resolve({ ok: true, json: async () => ({ item: { run_id: "run", status: "completed", steps: [] } }) });
   await newRun;
+});
+
+test("the debugger shows node text from the trace and keeps the raw payload available", () => {
+  const editor = designer();
+  const record = { id: "design", revision: "revision", definition: { name: "Example", nodes: [] } };
+  const output = { compose: { text: "Hello, Sam!", metadata: { example: true } } };
+  editor.openRecord(record, {
+    run_id: "trace", design_id: "design", revision: "revision", status: "completed",
+    result: { text: "Hello, Sam!" },
+    steps: [{ id: "compose:1", node_id: "parent.compose", label: "Compose", status: "completed", output }],
+  });
+  assert.equal(editor.elements.get("step-readable-output").textContent, "Hello, Sam!");
+  assert.equal(editor.elements.get("copy-step-output").disabled, false);
+  assert.deepEqual(JSON.parse(editor.elements.get("step-output").textContent), output);
+  assert.equal(editor.elements.get("debug-panel-output").hidden, false);
+  editor.elements.get("debug-tab-raw").dispatch("click", {});
+  assert.equal(editor.elements.get("debug-panel-output").hidden, true);
+  assert.equal(editor.elements.get("debug-panel-raw").hidden, false);
 });
 
 test("reopening an older trace keeps its URL and defaults to authored steps", () => {

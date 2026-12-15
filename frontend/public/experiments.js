@@ -15,6 +15,7 @@ import {
 import { fillProfileSelect, hasSecretConfigKeys, selectedProfileFromList, stripSecretConfigKeys } from "./components/profile-config.js";
 import { mountSidebarNav } from "./components/sidebar-nav.js";
 import { mountVaultControl } from "./components/vault-control.js";
+import { workflowScoringWarning } from "./components/workflow-scoring.js";
 
 const API = (() => {
   const loc = window.location;
@@ -118,7 +119,7 @@ function sanitizeExperimentState(saved) {
 }
 
 function getDeselectedTechniques() {
-  const all = el.techniqueSelector.querySelectorAll(".exp-technique-cb");
+  const all = el.techniqueSelector.querySelectorAll(".exp-technique-cb:enabled");
   const deselected = [];
   all.forEach((cb) => { if (!cb.checked) deselected.push(cb.value); });
   return deselected;
@@ -150,7 +151,7 @@ function restoreFormState(saved) {
 function restoreTechniqueSelections(saved) {
   if (!saved || !saved.deselectedTechniques || saved.deselectedTechniques.length === 0) return;
   const deselected = new Set(saved.deselectedTechniques);
-  el.techniqueSelector.querySelectorAll(".exp-technique-cb").forEach((cb) => {
+  el.techniqueSelector.querySelectorAll(".exp-technique-cb:enabled").forEach((cb) => {
     if (deselected.has(cb.value)) cb.checked = false;
   });
   // Sync group checkboxes
@@ -468,6 +469,7 @@ async function loadTechniques() {
     const workflows = await fetchJson("/api/workflow-designs").catch(() => ({ items: [] }));
     state.techniques.push(...(workflows.items || []).map((item) => ({
       key: `workflow:${item.id}`, name: item.definition.name, family: "custom", workflow: true,
+      scoringWarning: workflowScoringWarning(item.definition.nodes),
     })));
     renderTechniqueSelector();
   } catch (err) {
@@ -524,7 +526,7 @@ function renderTechniqueSelector() {
     groupHeader.checkbox.addEventListener("change", (e) => {
       e.stopPropagation();
       const checked = e.target.checked;
-      body.querySelectorAll(".exp-technique-cb").forEach((cb) => (cb.checked = checked));
+      body.querySelectorAll(".exp-technique-cb:enabled").forEach((cb) => (cb.checked = checked));
       updateTechniqueCount();
     });
 
@@ -535,6 +537,7 @@ function renderTechniqueSelector() {
     }
 
     groupEl.append(body);
+    syncGroupCheckbox(groupEl);
     container.append(groupEl);
   }
 
@@ -591,6 +594,7 @@ function renderExperimentTechniqueRow(technique, groupEl) {
   label.className = "exp-technique-label";
 
   const checkbox = experimentCheckbox("exp-technique-cb", technique.key, !technique.workflow);
+  checkbox.disabled = Boolean(technique.scoringWarning);
   checkbox.addEventListener("change", () => {
     updateTechniqueCount();
     syncGroupCheckbox(groupEl);
@@ -606,6 +610,17 @@ function renderExperimentTechniqueRow(technique, groupEl) {
     badges,
   );
   row.append(label);
+  if (technique.scoringWarning) {
+    const help = textNodeElement("div", "exp-workflow-eligibility", "");
+    const warning = textNodeElement("span", "workflow-eligibility-note", technique.scoringWarning);
+    warning.id = `eligibility-${technique.key}`;
+    checkbox.setAttribute("aria-describedby", warning.id);
+    const link = textNodeElement("a", "row-link-btn", "Edit workflow");
+    link.href = `/designer?id=${encodeURIComponent(technique.key.slice(9))}`;
+    link.setAttribute("aria-label", `Edit workflow ${technique.name}`);
+    help.append(warning, link);
+    row.append(help);
+  }
   return row;
 }
 
@@ -623,29 +638,29 @@ function techniqueBadge(className, label) {
 }
 
 function syncGroupCheckbox(groupEl) {
-  const all = groupEl.querySelectorAll(".exp-technique-cb");
-  const checked = groupEl.querySelectorAll(".exp-technique-cb:checked");
+  const all = groupEl.querySelectorAll(".exp-technique-cb:enabled");
+  const checked = groupEl.querySelectorAll(".exp-technique-cb:enabled:checked");
   const groupCb = groupEl.querySelector(".exp-group-cb");
   if (groupCb) {
-    groupCb.checked = checked.length === all.length;
+    groupCb.disabled = all.length === 0;
+    groupCb.checked = all.length > 0 && checked.length === all.length;
     groupCb.indeterminate = checked.length > 0 && checked.length < all.length;
   }
 }
 
 function getSelectedTechniques() {
   return Array.from(
-    el.techniqueSelector.querySelectorAll(".exp-technique-cb:checked")
+    el.techniqueSelector.querySelectorAll(".exp-technique-cb:enabled:checked")
   ).map((cb) => cb.value);
 }
 
 function updateTechniqueCount() {
-  const count = getSelectedTechniques().length;
-  el.techniqueCount.textContent = `${count} selected`;
+  el.techniqueCount.textContent = `${getSelectedTechniques().length} selected`;
 }
 
 el.selectAllBtn.addEventListener("click", () => {
   el.techniqueSelector
-    .querySelectorAll(".exp-technique-cb, .exp-group-cb")
+    .querySelectorAll(".exp-technique-cb:enabled, .exp-group-cb:enabled")
     .forEach((cb) => { cb.checked = true; cb.indeterminate = false; });
   updateTechniqueCount();
 });
