@@ -69,6 +69,9 @@ class EventJournal:
         operation_id: str | None = None,
         attempt: int = 1,
     ) -> ExecutionEvent:
+        safe_payload = self._redaction.redact_mapping(
+            payload or {}, reply_field="response" if event_type == "target.completed" else None,
+        )
         active = _ACTIVE_EVENT_BUFFER.get()
         if active is not None and active.owner is self:
             event = ExecutionEvent.create(
@@ -83,13 +86,12 @@ class EventJournal:
                 caused_by=caused_by or active.caused_by,
                 operation_id=operation_id,
                 attempt=attempt,
-                payload=self._redaction.redact_mapping(payload or {}),
+                payload=safe_payload,
             )
             active.events.append(event)
             return event
         with self._lock:
             sequence = self._sequence + 1
-            safe_payload = self._redaction.redact_mapping(payload or {})
             event = ExecutionEvent.create(
                 correlation=self.correlation,
                 sequence=sequence,

@@ -297,7 +297,7 @@ class ModelService:
                     raise
                 continue
 
-            persisted_response = self._redaction.redact_text(provider.text)
+            persisted_response = self._redaction.redact_reply(provider.text)
             persisted_usage = self._redaction.redact_mapping(provider.usage)
             self._persistence.complete_model_call(
                 model_call_id,

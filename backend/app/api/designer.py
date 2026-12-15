@@ -34,6 +34,7 @@ from app.techniques.workflow.nodes import NodeResult
 
 
 ACTIVE_STATUSES = {"queued", "running", "paused"}
+MODEL_REPLY_NODES = frozenset({"model", "translate", "structured", "target"})
 log = logging.getLogger("api.designer")
 
 
@@ -178,7 +179,15 @@ class RunControl:
                     if phase == "failed":
                         entry.update(status="failed", error=context.redaction.redact_text(str(result)))
                     else:
-                        entry.update(status="completed", output=plain_json(context.redaction.redact_mapping(plain_json(result.values))))
+                        output = plain_json(result.values)
+                        node_type = step.options.get("node", {}).get("type")
+                        if step.type == "designer_step" and node_type in MODEL_REPLY_NODES and step.id in output:
+                            reply_output = output.pop(step.id)
+                            output = dict(context.redaction.redact_mapping(output))
+                            output[step.id] = context.redaction.redact_mapping(reply_output, reply_field="text")
+                        else:
+                            output = context.redaction.redact_mapping(output)
+                        entry.update(status="completed", output=plain_json(output))
                     self.flush()
         return observer
 
@@ -546,7 +555,10 @@ class DesignerManager:
             target = OpenAICompatibleTargetAdapter(client=clients["target"], binding=model_bindings["target"], spec=spec)
         context = ExecutionContextFactory(
             persistence=self.store.technique_runtime_persistence, model_clients=clients,
-            target_adapter=target, redaction=RedactionService(secret_values=tuple(secrets)),
+            target_adapter=target, redaction=RedactionService(
+                secret_values=tuple(secrets),
+                preserve_reply_text=registered.definition.identity.id.startswith("workflow:"),
+            ),
             detector_registry=_detector_registry(registered.definition),
             template_assets=template_assets, sql_seed_libraries=sql_seeds,
         ).create(
@@ -586,8 +598,12 @@ class DesignerManager:
             failure_category=None,
         )
         self.store.normalized_events_by_run[run_id] = events
-        result = handler.outputs[definition["nodes"][-1]["id"]]
-        public = context.redaction.redact_mapping({"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score})
+        final_node = definition["nodes"][-1]
+        result = handler.outputs[final_node["id"]]
+        public = context.redaction.redact_mapping(
+            {"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score},
+            reply_field="text" if final_node["type"] in MODEL_REPLY_NODES else None,
+        )
         return {"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score, "capture": capture, "public": plain_json(public)}
 
     async def execute_package(self, package, value, config, *, controller, path, parent_context):

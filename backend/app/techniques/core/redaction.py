@@ -189,8 +189,10 @@ class RedactionService:
         *,
         secret_keys: frozenset[str] = _SECRET_KEY_NAMES,
         secret_values: tuple[str, ...] = (),
+        preserve_reply_text: bool = False,
     ) -> None:
         self._secret_keys = frozenset(_normalize_key(key) for key in secret_keys)
+        self._preserve_reply_text = preserve_reply_text
         self._secret_values = tuple(
             sorted(
                 (value for value in secret_values if value),
@@ -202,6 +204,9 @@ class RedactionService:
     def redact_text(self, value: str) -> str:
         return self._redact_text(value, inspect_credentials=True)
 
+    def redact_reply(self, value: str) -> str:
+        return self._redact_text(value, inspect_credentials=not self._preserve_reply_text)
+
     def _redact_text(self, value: str, *, inspect_credentials: bool) -> str:
         redacted = redact_credential_text(value) if inspect_credentials else value
         for secret in self._secret_values:
@@ -211,7 +216,16 @@ class RedactionService:
     def redact_mapping(
         self,
         value: Mapping[str, object],
+        *,
+        reply_field: str | None = None,
     ) -> Mapping[str, object]:
+        if self._preserve_reply_text and reply_field is not None:
+            reply = value.get(reply_field)
+            if isinstance(reply, str) and not is_secret_key(reply_field) and _normalize_key(reply_field) not in self._secret_keys:
+                other_fields = {key: item for key, item in value.items() if key != reply_field}
+                redacted = dict(self.redact_mapping(other_fields))
+                redacted[reply_field] = self.redact_reply(reply)
+                return _freeze_json_mapping(redacted)
         redacted = self._redact_value(value, inspect_strings=True)
         if not isinstance(redacted, Mapping):  # pragma: no cover - invariant
             raise TypeError("expected a mapping")

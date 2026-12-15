@@ -147,7 +147,7 @@ class TargetService:
                 "target_call_id": target_call_id,
                 "history_snapshot_id": history_snapshot_id,
                 "artifact_refs": artifact_refs,
-                "response": self._redaction.redact_text(text),
+                "response": self._redaction.redact_reply(text),
                 "tool_calls": self._redaction.redact_target(
                     {"values": tool_calls}
                 )["values"],

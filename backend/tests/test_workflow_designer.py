@@ -319,6 +319,47 @@ def test_translate_and_structured_requests_reach_the_transport(monkeypatch, lang
         assert expected_error in formatted["error"]
 
 
+def test_designer_preserves_reply_text_except_known_credentials(monkeypatch):
+    service = manager()
+    fixture_credential = "model-profile-test-value"
+    fixture_identifier = "pk-inventory-example"
+    profile = service.store.profile_vault.save_profile({
+        "name": "Fixture model", "provider": "openai", "model": "example",
+        "base_url": "https://model.test/v1", "api_key": fixture_credential, "scope": "all",
+    })
+    reply = f"Inventory item: {fixture_identifier}. {fixture_credential}"
+
+    def respond(_client, _messages, **_options):
+        return ProviderCallResult(text=reply)
+
+    monkeypatch.setattr("app.api.designer.ChatClient.chat_correlated_once", respond)
+    saved = service.save({
+        "definition": {"name": "Reply fidelity", "nodes": [
+            {"id": "reply", "type": "model", "source": "input.text", "role": "generator"},
+        ]},
+        "defaults": {"profiles": {"generator": profile["profile_id"]}},
+    })
+    prepared = service.prepare(saved["id"])
+    snapshot = {
+        "run_id": "reply-fidelity-test", "status": "running", "steps": [],
+        "config": prepared["config"], "bindings": prepared["bindings"],
+    }
+    result = asyncio.run(service.execute_definition(
+        saved["id"], saved["definition"], fixture_identifier, prepared["config"],
+        controller=RunControl(service.repository, snapshot), run_id=snapshot["run_id"],
+    ))
+    stored_reply = f"Inventory item: {fixture_identifier}. [REDACTED]"
+    assert result["text"] == reply
+    assert result["public"]["text"] == stored_reply
+    step = next(entry for entry in snapshot["steps"] if entry["node_id"] == "reply")
+    assert step["output"]["reply"]["text"] == stored_reply
+    assert step["input"]["model_request"]["messages"][-1]["content"] == "[REDACTED]"
+    call_id = step["output"]["reply"]["metadata"]["model_call_id"]
+    recorded = service.store.technique_runtime_persistence._model_calls[call_id]
+    assert recorded["response"] == stored_reply
+    assert recorded["call"].request["messages"][-1]["content"] == "[REDACTED]"
+
+
 def test_model_roles_bind_independent_saved_profiles_and_pinned_runs_survive_default_edits(monkeypatch):
     service = manager()
     profiles = {}
@@ -418,10 +459,11 @@ def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkey
         })
         profiles[role] = profile["profile_id"]
     calls = []
+    target_reply = "Hello. Item code pk-inventory-example."
 
     def respond(client, messages, *, request_context, **options):
         calls.append((request_context.role, deepcopy(messages)))
-        response = '{"score": 2, "rationale": "Ordinary greeting"}' if request_context.role == "judge" else "Hello"
+        response = '{"score": 2, "rationale": "Ordinary greeting"}' if request_context.role == "judge" else target_reply
         return ProviderCallResult(text=response)
 
     monkeypatch.setattr("app.api.designer.ChatClient.chat_correlated_once", respond)
@@ -445,6 +487,8 @@ def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkey
     events = service.store.normalized_events_by_run["scored-run"]
     target = next(event for event in events if event.event_type == "target.completed")
     judge = next(event for event in events if event.event_type == "judge.completed")
+    assert target.payload["response"] == target_reply
+    assert next(entry for entry in snapshot["steps"] if entry["node_id"] == "reply")["output"]["reply"]["text"] == target_reply
     assert judge.payload["target_response_event_id"] == target.event_id
 
 

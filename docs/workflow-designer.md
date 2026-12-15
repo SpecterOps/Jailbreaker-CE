@@ -144,9 +144,12 @@ workflows expose their child steps. Use **Show internal steps** in the trace to 
 preparation and completion. These steps run automatically during
 step-through. Python packages expose their owned model calls. Execution events
 and model-call records also use the existing runtime persistence services.
-Debugger views redact credentials.
 
-PostgreSQL stores definitions, immutable versions, default settings, and traces.
+With PostgreSQL persistence enabled, the database stores workflow definitions,
+immutable versions, default settings, and run traces. A run trace includes the
+original test or dataset input, run configuration, step details, and results.
+The run API returns that trace.
+
 Following a backend restart, interrupted debugger runs retain their trace and
 require a new execution. Continuing a live paused worker does not repeat
 completed nodes.
