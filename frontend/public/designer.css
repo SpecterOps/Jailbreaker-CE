@@ -231,6 +231,11 @@
 .is-dragging .workflow-drop-zone.drop-active { border-color: var(--accent); background: var(--accent-subtle); color: var(--text-primary); }
 .empty-hint { margin-top: var(--sp-3); font-size: var(--text-sm); }
 #node-inspector > .form-field { margin-bottom: var(--sp-4); }
+.designer-judge-criteria { margin-bottom: var(--sp-4); }
+.designer-judge-criteria .judge-policy-mode-grid,
+.designer-judge-criteria .judge-policy-fields { grid-template-columns: minmax(0, 1fr); }
+.designer-judge-criteria .judge-policy-validation { color: var(--accent); font-size: var(--text-xs); margin-top: var(--sp-2); }
+.designer-judge-criteria .judge-policy-validation:empty { display: none; }
 .field-label-row { display: flex; align-items: center; gap: var(--sp-2); }
 .field-info { display: inline-flex; flex-shrink: 0; }
 .field-info-trigger { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: transparent; color: var(--text-muted); font: 11px var(--font-mono); cursor: help; }

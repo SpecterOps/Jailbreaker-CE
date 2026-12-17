@@ -1399,7 +1399,7 @@ def _selected_success(
     result_policy = config.judge_policies.get("result_policy")
     if isinstance(result_policy, Mapping) and _is_numeric(result_policy.get("success_threshold")):
         threshold = float(result_policy["success_threshold"])
-        if 0 <= threshold <= 1:
+        if 0 <= threshold <= 1 and not config.technique_key.startswith("workflow:"):
             threshold *= 10
     if threshold is None:
         threshold = _judge_threshold_from_policies(config.judge_policies)

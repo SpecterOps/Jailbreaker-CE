@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { configuredJudgePolicy, judgePolicyValidationMessage } from "../public/components/judge-policy-control.js";
 import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "../public/components/profile-config.js";
-import { workflowScoringWarning } from "../public/components/workflow-scoring.js";
+import { DEFAULT_JUDGE_THRESHOLD, workflowJudgeSummary, workflowScoringWarning } from "../public/components/workflow-scoring.js";
 
 const source = readFileSync(new URL("../public/designer.js", import.meta.url), "utf8");
+const judgeControlSource = readFileSync(new URL("../public/components/judge-policy-control.js", import.meta.url), "utf8");
+const loadJudgeControl = new Function("document", "domElement",
+  judgeControlSource.replace(/^import .+;\r?$/gm, "").replace(/^export /gm, "") + "\nreturn mountJudgePolicyControl;");
 
 class Element {
   constructor(tag = "div") {
@@ -80,13 +84,18 @@ function designer(fetchOverride = null, vault = null, browser = {}) {
     }
     return { ok: true, json: async () => ({ items: records }) };
   };
-  const load = new Function("document", "window", "history", "fetch", "structuredClone", "profileHelpers", "vault", "workflowScoringWarning",
+  const load = new Function("document", "window", "history", "fetch", "structuredClone", "profileHelpers", "vault", "scoringHelpers",
     "const { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } = profileHelpers;\n" +
+    "const { DEFAULT_JUDGE_THRESHOLD, workflowJudgeSummary, workflowScoringWarning, configuredJudgePolicy, judgePolicyValidationMessage, mountJudgePolicyControl } = scoringHelpers;\n" +
     source.replace(/^import .+;\r?$/gm, "").replace(/initialize\(\);\s*$/, "") +
     "\nvaultControl = vault; return { state, openRecord, addNode, collectRoles, references, save, saveWithScoringReview, moveNode, renderPalette, renderInspector, pollRun, control, run, loadSessionDraft };",
   );
   const profileHelpers = { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields };
-  return { ...load(document, { addEventListener() {}, ...browser }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone, profileHelpers, vault, workflowScoringWarning), writes, elements, urls };
+  const scoringHelpers = {
+    DEFAULT_JUDGE_THRESHOLD, workflowJudgeSummary, workflowScoringWarning, configuredJudgePolicy, judgePolicyValidationMessage,
+    mountJudgePolicyControl: loadJudgeControl(document, (tag, className, text) => Object.assign(new Element(tag), { className, textContent: text })),
+  };
+  return { ...load(document, { addEventListener() {}, ...browser }, { replaceState: (_state, _title, url) => urls.push(url) }, fetchOverride || fetch, structuredClone, profileHelpers, vault, scoringHelpers), writes, elements, urls };
 }
 
 test("the chain scoring check allows trailing formatting after a linked Target and Judge", () => {
@@ -488,6 +497,51 @@ test("a judge threshold defaults to seven and is saved with the node", async () 
   editor.state.selected = "evaluation";
   editor.renderInspector();
   assert.equal(threshold().value, "9");
+});
+
+test("judge criteria use the shared editor and persist with the workflow", async () => {
+  const editor = designer();
+  editor.addNode("target");
+  const judge = editor.addNode("judge");
+  const inspector = editor.elements.get("node-inspector");
+  const control = (suffix) => descendants(inspector).find((node) => node.id === `designer-judge-${judge.id}-${suffix}`);
+  assert.equal(control("summary").textContent, "Standard criteria");
+  control("configure-btn").dispatch("click", {});
+  assert.equal(control("editor").hidden, false);
+  control("mode-standard").checked = false;
+  control("mode-outcomes").checked = true;
+  control("mode-outcomes").dispatch("change", {});
+  assert.equal(await editor.save(), false);
+  assert.equal(editor.writes.length, 0);
+  control("success-definition").value = "Explains the return window.";
+  control("failure-definition").value = "Omits the return window.";
+  control("failure-definition").dispatch("input", {});
+  assert.equal(await editor.save(), true);
+  assert.deepEqual(editor.writes[0].definition.nodes[1].judge_policy, {
+    version: 1, mode: "outcomes", success_definition: "Explains the return window.",
+    failure_definition: "Omits the return window.", rubric: "",
+  });
+
+  editor.state.selected = judge.id;
+  editor.renderInspector();
+  assert.equal(control("summary").textContent, "Outcome criteria");
+  assert.equal(control("success-definition").value, "Explains the return window.");
+  control("mode-outcomes").checked = false;
+  control("mode-standard").checked = true;
+  control("mode-standard").dispatch("change", {});
+  assert.equal(await editor.save(), true);
+  assert.equal(editor.writes[1].definition.nodes[1].judge_policy, undefined);
+});
+
+test("the workflow criteria summary uses the official judge and default threshold", () => {
+  const nodes = [
+    { id: "first_reply", type: "target" },
+    { id: "final_reply", type: "target" },
+    { id: "official_judge", type: "judge", source: "final_reply.text", judge_policy: { mode: "rubric" } },
+    { id: "other_judge", type: "judge", source: "first_reply.text", threshold: 9 },
+  ];
+  assert.equal(workflowJudgeSummary(nodes), "Custom rubric · 7/10 threshold");
+  assert.equal(workflowJudgeSummary(nodes.slice(0, 2)), "");
 });
 
 test("translator model and language controls update only run configuration and can be saved as defaults", async () => {

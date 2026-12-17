@@ -1596,6 +1596,7 @@ h1, h2, h3, h4, p { margin: 0; }
 
 .workflow-scoring-warning[hidden] { display: none; }
 .workflow-eligibility-note { color: #e3b341; font-size: var(--text-xs); line-height: 1.45; }
+.workflow-judge-summary { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.45; }
 
 .config-group {
   margin-bottom: var(--sp-5);

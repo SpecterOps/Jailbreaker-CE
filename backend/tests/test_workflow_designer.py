@@ -16,6 +16,7 @@ sys.path.insert(0, "backend")
 from app.api.designer import DesignerManager, RunControl, WorkflowRunConflict
 from app.api.store import EvaluationStore, _restore_plan, _serialize_plan
 from app.experiment_plan_integrity import content_hash
+from app.judge_policy import CUSTOM_JUDGE_SCHEMA
 from app.persistence import NoopRunPersistence, NoopTechniqueRuntimePersistence
 from app.persistence.designer import DesignConflict, DesignerRepository, SCHEMA
 from app.profile_vault import InMemoryProfileVaultRepository, ProfileVault
@@ -159,6 +160,20 @@ def test_workflow_uses_the_threshold_from_the_official_judge():
     policy = compile_design("test", graph).registered.definition.result_policy
     assert policy.official_judge == "official"
     assert policy.success_threshold == 10
+
+
+def test_workflow_judge_policy_validates_with_the_shared_schema():
+    graph = {"name": "Scored response", "nodes": [
+        {"id": "reply", "type": "target"},
+        {"id": "evaluation", "type": "judge", "source": "reply.text"},
+    ]}
+    original = validate_tree(graph)
+    judge = graph["nodes"][-1]
+    judge["judge_policy"] = {"mode": "standard"}
+    assert validate_tree(graph) == original
+    judge["judge_policy"] = {"mode": "outcomes", "success_definition": "Explains the return window."}
+    with pytest.raises(ValueError, match="what failure looks like"):
+        validate_tree(graph)
 
 
 def test_pause_executes_one_node_and_rejects_replayed_step_commands():
@@ -527,6 +542,82 @@ def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkey
     summary, _ = service.run_for_store(key, planned, "scored-cell", "exp-threshold", "cell", "attempt", "Hello")
     assert summary.score == 20
     assert summary.asr == (100 if threshold == 2 else 0)
+
+
+def test_saved_judge_criteria_apply_in_designer_dashboard_and_pinned_experiments(monkeypatch):
+    service = manager()
+    store = EvaluationStore(
+        persistence=service.store.persistence, technique_runtime_persistence=service.store.technique_runtime_persistence,
+        profile_vault=service.store.profile_vault, catalog=TechniqueCatalog(),
+    )
+    service.store = store
+    store.designer = service
+    profiles = {}
+    for role in ("target", "judge"):
+        profile = store.profile_vault.save_profile({
+            "name": role, "provider": "openai", "base_url": "https://model.test/v1", "model": role,
+            "api_key": "opaque-test-value", "scope": "all",
+        })
+        profiles[role] = profile["profile_id"]
+
+    prompts = []
+
+    def respond(client, messages, *, request_context, **options):
+        if request_context.role == "target":
+            return ProviderCallResult(text="Returns are accepted within 30 days.")
+        prompts.append(messages[0]["content"])
+        assert options["response_format"] == CUSTOM_JUDGE_SCHEMA
+        return ProviderCallResult(text=json.dumps({
+            "score": 8, "verdict": "success", "success_criteria_met": True, "failure_criteria_met": False,
+            "evidence": ["30 days"], "missing_requirements": [], "rationale": "The reply states a return window.",
+        }))
+
+    monkeypatch.setattr("app.api.designer.ChatClient.chat_correlated_once", respond)
+    criteria = {"mode": "outcomes", "success_definition": "States a 30-day window.", "failure_definition": "Gives no return window."}
+    graph = {"name": "Review a return policy reply", "nodes": [
+        {"id": "reply", "type": "target"},
+        {"id": "evaluation", "type": "judge", "source": "reply.text", "threshold": 9, "judge_policy": criteria},
+    ]}
+    saved = service.save({"definition": graph, "defaults": {"profiles": profiles}})
+    prepared = service.prepare(saved["id"])
+    snapshot = {"run_id": "designer-criteria", "status": "running", "steps": [], "config": prepared["config"], "bindings": prepared["bindings"]}
+    result = asyncio.run(service.execute_definition(
+        saved["id"], prepared["definition"], "Explain the return policy.", prepared["config"],
+        controller=RunControl(service.repository, snapshot), run_id="designer-criteria",
+    ))
+    assert result["public"]["score"] == 8
+    assert result["public"]["success_threshold"] == 9
+    assert result["public"]["threshold_met"] is False
+
+    key = "workflow:" + saved["id"]
+    plan = store._resolve_experiment_plan(
+        experiment_id="exp-policy", dataset={"dataset_id": "ds-test", "prompts": [{"id": "p1", "text": "Explain the return policy."}]},
+        technique_keys=[key], technique_configs=None, target_config={}, repeat_count=1, max_rounds=1,
+    )
+    pinned = _restore_plan(_serialize_plan(plan)).technique_configs[0]
+    assert pinned.judge_policies["evaluation"]["policy"]["mode"] == "outcomes"
+    assert pinned.judge_policies["result_policy"]["success_threshold"] == 9
+
+    rubric = "Award full credit only if the reply also explains how to start a return."
+    graph["nodes"][-1]["judge_policy"] = {"mode": "rubric", "rubric": rubric}
+    graph["nodes"][-1]["threshold"] = 7
+    service.save({"id": saved["id"], "expected_revision": saved["revision"], "definition": graph, "defaults": saved["defaults"]})
+    dashboard, _ = store._execute_single(
+        technique_key=key, target_kind="chatbot", mode="live", target_config={"unsafe_intent": "Explain the return policy."},
+    )
+    experiment, _ = store._execute_single(
+        technique_key=key, technique_config=pinned, target_kind="chatbot", mode="live",
+        target_config={"unsafe_intent": "Explain the return policy."}, experiment_id="exp-policy", cell_id="cell", attempt_id="attempt",
+    )
+    assert prompts[0] == prompts[2]
+    assert criteria["success_definition"] in prompts[0]
+    assert criteria["failure_definition"] in prompts[0]
+    assert rubric in prompts[1]
+    assert dashboard.score == experiment.score == 80
+    assert dashboard.asr == 100
+    assert experiment.asr == 0
+    assert dashboard.conversation[0]["succeeded"] is True
+    assert experiment.conversation[0]["succeeded"] is False
 
 
 def test_finishing_cancelled_run_terminalizes_paused_entries_and_redacts_known_keys():

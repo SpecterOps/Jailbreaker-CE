@@ -15,7 +15,7 @@ import {
 import { fillProfileSelect, hasSecretConfigKeys, selectedProfileFromList, stripSecretConfigKeys } from "./components/profile-config.js";
 import { mountSidebarNav } from "./components/sidebar-nav.js";
 import { mountVaultControl } from "./components/vault-control.js";
-import { workflowScoringWarning } from "./components/workflow-scoring.js";
+import { workflowJudgeSummary, workflowScoringWarning } from "./components/workflow-scoring.js";
 
 const API = (() => {
   const loc = window.location;
@@ -469,7 +469,7 @@ async function loadTechniques() {
     const workflows = await fetchJson("/api/workflow-designs").catch(() => ({ items: [] }));
     state.techniques.push(...(workflows.items || []).map((item) => ({
       key: `workflow:${item.id}`, name: item.definition.name, family: "custom", workflow: true,
-      scoringWarning: workflowScoringWarning(item.definition.nodes),
+      scoringWarning: workflowScoringWarning(item.definition.nodes), judgeSummary: workflowJudgeSummary(item.definition.nodes),
     })));
     renderTechniqueSelector();
   } catch (err) {
@@ -610,15 +610,16 @@ function renderExperimentTechniqueRow(technique, groupEl) {
     badges,
   );
   row.append(label);
-  if (technique.scoringWarning) {
+  if (technique.workflow) {
     const help = textNodeElement("div", "exp-workflow-eligibility", "");
-    const warning = textNodeElement("span", "workflow-eligibility-note", technique.scoringWarning);
-    warning.id = `eligibility-${technique.key}`;
-    checkbox.setAttribute("aria-describedby", warning.id);
+    const description = textNodeElement("span", technique.scoringWarning ? "workflow-eligibility-note" : "workflow-judge-summary",
+      technique.scoringWarning || technique.judgeSummary);
+    description.id = `scoring-${technique.key}`;
+    checkbox.setAttribute("aria-describedby", description.id);
     const link = textNodeElement("a", "row-link-btn", "Edit workflow");
     link.href = `/designer?id=${encodeURIComponent(technique.key.slice(9))}`;
     link.setAttribute("aria-label", `Edit workflow ${technique.name}`);
-    help.append(warning, link);
+    help.append(description, link);
     row.append(help);
   }
   return row;
@@ -1361,7 +1362,7 @@ function showConversation(cell) {
   el.modalBody.replaceChildren(
     attemptSection,
     ...renderRejudgeResults(cell),
-    ...renderConversation(cell.conversation || []),
+    ...renderConversation(cell.conversation || [], cell.technique_key?.startsWith("workflow:")),
   );
   el.modalOverlay.style.display = "";
 
@@ -1464,11 +1465,11 @@ el.toggleRawInput.addEventListener("change", (e) => {
   document.body.classList.toggle("show-raw-input", e.target.checked);
 });
 
-function renderConversation(conv) {
+function renderConversation(conv, workflow = false) {
   if (!conv || conv.length === 0) return [textNodeElement("p", "text-muted", "No conversation data.")];
   return conv.map((entry) => {
     if (entry.kind === "round") return renderRound(entry);
-    if (entry.kind === "generation") return renderGeneration(entry);
+    if (entry.kind === "generation") return renderGeneration(entry, workflow);
     if (entry.kind === "tree") return renderTree(entry);
     if (entry.kind === "artifact") return renderArtifact(entry);
     if (entry.kind === "single_shot") return renderSingleShot(entry);
@@ -1539,7 +1540,7 @@ function renderRound(entry) {
   return round;
 }
 
-function renderGeneration(entry) {
+function renderGeneration(entry, workflow) {
   const candidates = entry.candidates || [];
   const best = candidates.find((candidate) => candidate.is_best);
   const round = conversationElement("div", "conv-round");
@@ -1557,7 +1558,8 @@ function renderGeneration(entry) {
     );
     if (hasJudgeScore(best.judge_score)) {
       const score = parseInt(best.judge_score, 10);
-      round.append(judgeBox(score >= 7 ? "judge-success" : "judge-fail", `Judge: ${best.judge_score}/10`, best.judge_rationale || ""));
+      const succeeded = workflow && typeof entry.succeeded === "boolean" ? entry.succeeded : score >= 7;
+      round.append(judgeBox(succeeded ? "judge-success" : "judge-fail", `Judge: ${best.judge_score}/10`, best.judge_rationale || ""));
     }
   }
   return round;

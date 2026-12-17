@@ -20,7 +20,7 @@ import {
   mountJudgePolicyControl,
 } from "./components/judge-policy-control.js";
 import { mountVaultControl } from "./components/vault-control.js";
-import { workflowScoringWarning } from "./components/workflow-scoring.js";
+import { workflowJudgeSummary, workflowScoringWarning } from "./components/workflow-scoring.js";
 
 const API_BASE_URL = (() => {
   const configured = window.__JAILBREAKER_API_BASE_URL__;
@@ -935,7 +935,7 @@ async function load() {
     ...(workflows.items || []).map((item) => ({
       key: `workflow:${item.id}`, name: item.definition.name, summary: item.definition.description,
       family: "custom", surface: "text", workflow: true, run: item.run,
-      scoringWarning: workflowScoringWarning(item.definition.nodes),
+      scoringWarning: workflowScoringWarning(item.definition.nodes), judgeSummary: workflowJudgeSummary(item.definition.nodes),
     })),
   ];
   render();
@@ -1354,6 +1354,7 @@ function techniqueNameCell(technique) {
     link.setAttribute("aria-label", `Edit workflow ${technique.name}`);
     cell.append(domElement("span", "custom-technique-name", technique.name));
     if (technique.scoringWarning) cell.append(domElement("span", "workflow-eligibility-note", technique.scoringWarning));
+    else if (technique.judgeSummary) cell.append(domElement("span", "workflow-judge-summary", technique.judgeSummary));
     cell.append(link);
     return cell;
   }

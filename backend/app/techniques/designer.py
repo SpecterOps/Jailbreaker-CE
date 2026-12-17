@@ -13,6 +13,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from app.experiment_plan_integrity import content_hash, plain_json
+from app.judge_policy import judge_policy_from_config
 from app.techniques.contracts.definition import (
     ImplementationKind, InputDefinition, JudgeDefinition, JudgePurpose,
     ModelRoleDefinition, ResultPolicy, TechniqueCapability, TechniqueDefinition,
@@ -60,7 +61,7 @@ def validate_design(value: object) -> dict:
         if not isinstance(raw, Mapping):
             raise ValueError("Each node must be an object.")
         node = plain_json(raw)
-        if set(node) - {"id", "type", "label", "source", "role", "instructions", "template", "encoding", "schema", "design", "package", "threshold"}:
+        if set(node) - {"id", "type", "label", "source", "role", "instructions", "template", "encoding", "schema", "design", "package", "threshold", "judge_policy"}:
             raise ValueError("Unknown node setting.")
         node_id = identifier(node.get("id"), "Node ID")
         if node_id in defined or node_id in RESERVED:
@@ -94,6 +95,14 @@ def validate_design(value: object) -> dict:
                 raise ValueError("Only Judge nodes support a success threshold.")
             if type(node["threshold"]) is not int or not 1 <= node["threshold"] <= 10:
                 raise ValueError("Judge success threshold must be a whole number from 1 to 10.")
+        if "judge_policy" in node:
+            if kind != "judge":
+                raise ValueError("Only Judge nodes support evaluation criteria.")
+            policy = judge_policy_from_config(node)
+            if policy.is_standard:
+                del node["judge_policy"]
+            else:
+                node["judge_policy"] = policy.to_dict()
         if kind == "encode" and node.get("encoding", "base64") not in {"base64", "rot13", "dictionary"}:
             raise ValueError("Choose Base64, ROT13, or a character dictionary.")
         if kind == "structured":
@@ -268,7 +277,7 @@ def compile_design(design_id: str, definition: dict) -> CompiledDesign:
     judges = tuple(
         JudgeDefinition(
             id=node["id"], role=node["role"], purposes=frozenset({JudgePurpose.OFFICIAL_SCORE}),
-            threshold=node.get("threshold"),
+            threshold=node.get("threshold"), policy=node.get("judge_policy", {}),
         )
         for node in definition["nodes"] if node["type"] == "judge"
     )

@@ -692,6 +692,7 @@ class DesignerManager:
 
     def plan(self, experiment_id, requested, max_rounds):
         from app.api.models import ExperimentTechniqueConfig
+        from app.api.store import _definition_judge_policies
         from app.experiment_plan_integrity import technique_config_id
 
         if set(requested) - {"technique_key", "technique_id", "run_config", "expected_revision", "active", "technique_config_id"}:
@@ -716,7 +717,8 @@ class DesignerManager:
             "implementation_id": "modular", "implementation_kind": "workflow", "contract_version": "1",
             "manifest_hash": registered.manifest_hash, "asset_hashes": dict(registered.asset_hashes),
             "preset": None, "parameters": {"designer": prepared}, "model_roles": roles,
-            "judge_policies": {}, "effective_limits": {"max_rounds": max_rounds}, "runtime_config": {},
+            "judge_policies": _definition_judge_policies(registered.definition),
+            "effective_limits": {"max_rounds": max_rounds}, "runtime_config": {},
         }
         config_id = technique_config_id(experiment_id, spec)
         if requested.get("technique_config_id") is not None and requested["technique_config_id"] != config_id:

@@ -1,7 +1,8 @@
 import { mountSidebarNav } from "./components/sidebar-nav.js";
 import { mountDesignerTour } from "./components/designer-tour.js";
 import { mountVaultControl } from "./components/vault-control.js";
-import { workflowScoringWarning } from "./components/workflow-scoring.js";
+import { configuredJudgePolicy, judgePolicyValidationMessage, mountJudgePolicyControl } from "./components/judge-policy-control.js";
+import { DEFAULT_JUDGE_THRESHOLD, workflowJudgeSummary, workflowScoringWarning } from "./components/workflow-scoring.js";
 import { DEFAULT_TARGET_BASE_URL, readProfileEditor, syncProfileEditorLocalFields } from "./components/profile-config.js";
 
 const $ = (id) => document.getElementById(id);
@@ -57,7 +58,6 @@ const PARAMETER_HELP = {
 const ACTIVE_RUN_STATUSES = ["queued", "running", "paused"];
 const DEBUG_TABS = ["output", "input", "model", "raw"];
 const SESSION_DRAFT_KEY = "jailbreaker.workflow-designer.draft.v1";
-const DEFAULT_JUDGE_THRESHOLD = 7;
 const JUDGE_THRESHOLDS = Array.from({ length: 10 }, (_, index) => [String(index + 1), `${index + 1} / 10`]);
 const EMPTY_DESIGN = { name: "", description: "", nodes: [] };
 const compactEditor = window.matchMedia?.("(max-width: 1280px)");
@@ -457,6 +457,28 @@ function renderNodeRunSettings(panel, node, role) {
   panel.append(group);
 }
 
+function renderJudgeCriteria(panel, node) {
+  const group = element("div", "", "designer-judge-criteria");
+  const summaryRoot = element("div");
+  const editorRoot = element("div");
+  const validation = element("p", judgePolicyValidationMessage(node.judge_policy), "judge-policy-validation");
+  validation.setAttribute("role", "status");
+  group.append(summaryRoot, editorRoot, validation);
+  panel.append(group);
+  const control = mountJudgePolicyControl({
+    summaryRoot, editorRoot, idPrefix: `designer-judge-${node.id}`,
+    scopeHint: "These criteria define the Judge’s scoring rubric. The Success threshold sets the workflow’s reporting cutoff.",
+    onChange(policy) {
+      const configured = configuredJudgePolicy(policy);
+      if (configured) node.judge_policy = configured;
+      else delete node.judge_policy;
+      validation.textContent = judgePolicyValidationMessage(policy);
+      changed();
+    },
+  });
+  control.setPolicy(node.judge_policy);
+}
+
 function input(value, change, multiline = false) {
   const node = element(multiline ? "textarea" : "input");
   node.value = value || "";
@@ -829,6 +851,7 @@ function renderInspector() {
       (value) => update("threshold", Number(value)));
     panel.append(field("Success threshold", threshold,
       "Minimum score that counts as success. The workflow uses this setting from the last Judge linked to the final Target."));
+    renderJudgeCriteria(panel, node);
   }
   if (role) advanced.append(roleSamplingField(role, "temperature", node.type === "judge"));
   if (["model", "translate", "structured", "judge"].includes(node.type)) {
@@ -995,7 +1018,7 @@ async function openConfiguration() {
   }));
   const scoringWarning = workflowScoringWarning(state.definition.nodes);
   const scoringStatus = $("dataset-scoring-status");
-  scoringStatus.textContent = scoringWarning || "The workflow’s Judge uses the standard judging criteria.";
+  scoringStatus.textContent = scoringWarning || workflowJudgeSummary(state.definition.nodes);
   scoringStatus.classList.toggle("workflow-scoring-warning", Boolean(scoringWarning));
   $("config-status").textContent = state.profiles.length ? "" : "Add a model profile from Node Settings or the Dashboard.";
   $("run-config-dialog").showModal();
@@ -1184,6 +1207,11 @@ async function saveWithScoringReview(useRunConfigAsDefaults = false) {
 
 async function save(useRunConfigAsDefaults = false) {
   if (state.busy) return false;
+  for (const node of state.definition.nodes) {
+    if (node.type !== "judge") continue;
+    const message = judgePolicyValidationMessage(node.judge_policy);
+    if (message) { status(`${node.label} · ${message}`, true); return false; }
+  }
   state.busy = true; $("save-design").disabled = true;
   const { definition, editVersion } = state;
   try {
