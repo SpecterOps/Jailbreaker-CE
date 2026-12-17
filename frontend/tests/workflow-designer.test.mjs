@@ -466,6 +466,30 @@ function descendants(root) {
   return [root, ...root.children.flatMap(descendants)];
 }
 
+test("a judge threshold defaults to seven and is saved with the node", async () => {
+  const editor = designer();
+  editor.openRecord({ definition: { name: "Scored response", nodes: [
+    { id: "reply", type: "target", label: "Response", source: "input.text", template: "" },
+    { id: "evaluation", type: "judge", label: "Judge", role: "judge", source: "reply.text", template: "" },
+  ] } });
+  const inspector = editor.elements.get("node-inspector");
+  editor.state.selected = "evaluation";
+  editor.renderInspector();
+  const threshold = () => {
+    const label = descendants(inspector).find((node) => node.tagName === "LABEL" && node.textContent === "Success threshold");
+    return descendants(inspector).find((node) => node.tagName === "SELECT" && node.id === label.htmlFor);
+  };
+  assert.equal(threshold().value, "7");
+  threshold().value = "9";
+  threshold().dispatch("change", {});
+  assert.equal(editor.state.dirty, true);
+  assert.equal(await editor.save(), true);
+  assert.equal(editor.writes[0].definition.nodes[1].threshold, 9);
+  editor.state.selected = "evaluation";
+  editor.renderInspector();
+  assert.equal(threshold().value, "9");
+});
+
 test("translator model and language controls update only run configuration and can be saved as defaults", async () => {
   const editor = designer();
   editor.state.profiles = [{ profile_id: "translation-model", name: "Translator profile", model: "model-one" }];
@@ -741,6 +765,52 @@ test("palette drag events insert at the chosen drop boundary and clear the drag 
   assert.equal(editor.state.definition.nodes[2].source, "node_3.text");
   assert.equal(editor.state.drag, null);
   assert.equal(editor.elements.get("designer-workspace").classList.contains("is-dragging"), false);
+});
+
+test("dragging near either chain edge scrolls until the pointer leaves or the node is dropped", () => {
+  let frame = null;
+  const editor = designer(null, null, {
+    innerHeight: 600,
+    requestAnimationFrame(callback) { frame = callback; return 1; },
+    cancelAnimationFrame() { frame = null; },
+  });
+  editor.addNode("text");
+  editor.addNode("target");
+  editor.renderPalette();
+  const palette = editor.elements.get("node-palette").children[4];
+  const chain = editor.elements.get("designer-chain");
+  Object.assign(chain, {
+    scrollTop: 100, scrollHeight: 700, clientHeight: 400,
+    getBoundingClientRect: () => ({ top: 230, bottom: 630 }),
+    contains: (element) => element === chain,
+  });
+  const event = { dataTransfer: { setData() {} }, preventDefault() {}, stopPropagation() {} };
+  const hover = (clientY) => chain.dispatch("dragover", { ...event, currentTarget: chain, clientY });
+  hover(540);
+  assert.equal(frame, null);
+  palette.dispatch("dragstart", event);
+  hover(540);
+  frame(16);
+  const scrolledDown = chain.scrollTop;
+  assert.ok(scrolledDown > 100);
+  frame(32);
+  assert.ok(chain.scrollTop > scrolledDown);
+
+  hover(430);
+  assert.equal(frame, null);
+  const beforeUp = chain.scrollTop;
+  hover(290);
+  frame(48);
+  assert.ok(chain.scrollTop < beforeUp);
+  chain.dispatch("dragleave", { currentTarget: chain, relatedTarget: null });
+  assert.equal(frame, null);
+
+  hover(540);
+  assert.ok(frame);
+  editor.elements.get("workflow-nodes").children.at(-1).dispatch("drop", event);
+  assert.equal(frame, null);
+  assert.equal(editor.state.definition.nodes.at(-1).type, "encode");
+  assert.equal(editor.state.definition.nodes.at(-1).source, "node_2.text");
 });
 
 test("external drops cannot import arbitrary workflow nodes", () => {

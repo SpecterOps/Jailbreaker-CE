@@ -57,6 +57,8 @@ const PARAMETER_HELP = {
 const ACTIVE_RUN_STATUSES = ["queued", "running", "paused"];
 const DEBUG_TABS = ["output", "input", "model", "raw"];
 const SESSION_DRAFT_KEY = "jailbreaker.workflow-designer.draft.v1";
+const DEFAULT_JUDGE_THRESHOLD = 7;
+const JUDGE_THRESHOLDS = Array.from({ length: 10 }, (_, index) => [String(index + 1), `${index + 1} / 10`]);
 const EMPTY_DESIGN = { name: "", description: "", nodes: [] };
 const compactEditor = window.matchMedia?.("(max-width: 1280px)");
 const state = {
@@ -560,7 +562,52 @@ function moveNode(nodeId, boundary) {
   return true;
 }
 
+let chainScrollFrame = null;
+let chainScrollSpeed = 0;
+let chainScrollTime = null;
+
+function stopChainScroll() {
+  if (chainScrollFrame !== null) window.cancelAnimationFrame(chainScrollFrame);
+  chainScrollFrame = null;
+  chainScrollTime = null;
+}
+
+function scrollChain(timestamp) {
+  chainScrollFrame = null;
+  const chain = $("designer-chain");
+  const previous = chain.scrollTop;
+  const elapsed = Math.min(32, timestamp - (chainScrollTime ?? timestamp - 16));
+  const offset = Math.max(1, Math.abs(chainScrollSpeed) * elapsed / 1000);
+  chain.scrollTop += Math.sign(chainScrollSpeed) * offset;
+  if (chain.scrollTop === previous) {
+    stopChainScroll();
+    return;
+  }
+  chainScrollTime = timestamp;
+  chainScrollFrame = window.requestAnimationFrame(scrollChain);
+}
+
+function updateChainScroll(event) {
+  if (!state.drag) return;
+  const chain = event.currentTarget;
+  const { top, bottom } = chain.getBoundingClientRect();
+  const fromTop = event.clientY - Math.max(0, top);
+  const fromBottom = Math.min(window.innerHeight, bottom) - event.clientY;
+  const edge = Math.min(80, (fromTop + fromBottom) / 3);
+  const maxScroll = chain.scrollHeight - chain.clientHeight;
+  if (fromTop >= 0 && fromTop < edge && chain.scrollTop > 0) {
+    chainScrollSpeed = -(180 + 540 * (1 - fromTop / edge));
+  } else if (fromBottom >= 0 && fromBottom < edge && chain.scrollTop < maxScroll) {
+    chainScrollSpeed = 180 + 540 * (1 - fromBottom / edge);
+  } else {
+    stopChainScroll();
+    return;
+  }
+  if (chainScrollFrame === null) chainScrollFrame = window.requestAnimationFrame(scrollChain);
+}
+
 function clearDrag() {
+  stopChainScroll();
   state.drag = null;
   state.dropTarget?.classList.remove("drop-active");
   state.dropTarget = null;
@@ -580,11 +627,11 @@ function draggable(control, payload, preview = control) {
   return control;
 }
 
-function dropZone(index) {
+function dropZone(index, atEnd = false) {
   const zone = element("div", "", "workflow-drop-zone");
   zone.dataset.insertIndex = String(index);
   zone.setAttribute("aria-label", `Insert node at position ${index + 1}`);
-  zone.append(element("span", "Drop node here"));
+  zone.append(element("span", atEnd ? "Drop after last node" : "Drop node here"));
   zone.addEventListener("dragover", (event) => {
     if (!state.drag) return;
     event.preventDefault();
@@ -742,14 +789,14 @@ function renderEditor() {
       if (problem) { status(`Cannot remove this node. ${problem} Update that reference first.`, true); return; }
       state.definition.nodes = remaining;
       state.selected = null; changed(); renderEditor();
-      document.querySelector(".designer-chain")?.focus({ preventScroll: true });
+      $("designer-chain").focus({ preventScroll: true });
     }));
     heading.append(handle, choose);
     menu.append(actions);
     card.append(heading, menu);
     return [dropZone(index), card];
   });
-  $("workflow-nodes").replaceChildren(...cards, dropZone(state.definition.nodes.length));
+  $("workflow-nodes").replaceChildren(...cards, dropZone(nodes.length, nodes.length > 0));
   renderInspector();
   if (state.run) renderRun();
 }
@@ -777,6 +824,12 @@ function renderInspector() {
   advanced.open = sameNode && Boolean(advancedOpen);
   advanced.append(element("summary", "Advanced settings"));
   if (role) renderNodeRunSettings(panel, node, role);
+  if (node.type === "judge") {
+    const threshold = select(String(node.threshold ?? DEFAULT_JUDGE_THRESHOLD), JUDGE_THRESHOLDS,
+      (value) => update("threshold", Number(value)));
+    panel.append(field("Success threshold", threshold,
+      "Minimum score that counts as success. The workflow uses this setting from the last Judge linked to the final Target."));
+  }
   if (role) advanced.append(roleSamplingField(role, "temperature", node.type === "judge"));
   if (["model", "translate", "structured", "judge"].includes(node.type)) {
     const roleName = select(node.role, roleOptions(node.role), (value) => assignRole(node, value));
@@ -1330,6 +1383,10 @@ async function control(action) {
 $("design-name").addEventListener("input", () => { state.definition.name = $("design-name").value; changed(); });
 $("design-description").addEventListener("input", () => { state.definition.description = $("design-description").value; changed(); });
 $("test-input").addEventListener("input", persistSessionDraft);
+$("designer-chain").addEventListener("dragover", updateChainScroll);
+$("designer-chain").addEventListener("dragleave", (event) => {
+  if (!event.currentTarget.contains(event.relatedTarget)) stopChainScroll();
+});
 $("clear-chain").addEventListener("click", clearChain);
 $("new-design").addEventListener("click", () => {
   if (confirmDiscardDraft()) switchRecord({ definition: EMPTY_DESIGN });

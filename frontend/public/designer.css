@@ -225,6 +225,7 @@
 .workflow-drop-zone:only-child > span { display: inline; }
 .is-dragging .workflow-drop-zone { height: 40px; border-color: var(--border); background: var(--surface-raised); }
 .is-dragging .workflow-drop-zone:not(:only-child) { margin-block: var(--sp-3); }
+.is-dragging .workflow-drop-zone:last-child:not(:only-child) { height: 64px; }
 .is-dragging .workflow-drop-zone::before { display: none; }
 .is-dragging .workflow-drop-zone > span { display: inline; }
 .is-dragging .workflow-drop-zone.drop-active { border-color: var(--accent); background: var(--accent-subtle); color: var(--text-primary); }

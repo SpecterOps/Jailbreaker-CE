@@ -18,7 +18,7 @@ from app.experiment_plan_integrity import content_hash, plain_json
 from app.llm_client import ChatClient
 from app.persistence.designer import DesignerRepository
 from app.techniques.application import OpenAICompatibleTargetAdapter, project_application_capture, ApplicationExecutionCapture
-from app.techniques.contracts.execution import CorrelationIds, ExecutionStatus, ModelRoleBinding, ResolvedRunSpec, TechniqueRequest
+from app.techniques.contracts.execution import AttackOutcome, CorrelationIds, ExecutionStatus, ModelRoleBinding, ResolvedRunSpec, TechniqueRequest
 from app.techniques.core.cancellation import CancellationError
 from app.techniques.core.context import ExecutionContextFactory
 from app.techniques.core.redaction import RedactionService, contains_secret_material
@@ -600,8 +600,12 @@ class DesignerManager:
         self.store.normalized_events_by_run[run_id] = events
         final_node = definition["nodes"][-1]
         result = handler.outputs[final_node["id"]]
+        summary = {"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score}
+        if projected.official_score is not None:
+            summary.update(success_threshold=policy.success_threshold,
+                           threshold_met=projected.attack_outcome is AttackOutcome.SUCCEEDED)
         public = context.redaction.redact_mapping(
-            {"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score},
+            summary,
             reply_field="text" if final_node["type"] in MODEL_REPLY_NODES else None,
         )
         return {"run_id": run_id, "text": result["text"], "metadata": result["metadata"], "score": projected.official_score, "capture": capture, "public": plain_json(public)}

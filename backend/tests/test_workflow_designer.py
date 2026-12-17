@@ -138,6 +138,29 @@ def test_compilation_uses_validated_workflow_nodes():
     assert list(compiled.workflow.steps) == ["prepare_input", "compose", "encoded", "complete"]
 
 
+@pytest.mark.parametrize("threshold", [0, 11, 7.5, "7", True, None])
+def test_judge_success_threshold_requires_an_integer_on_the_score_scale(threshold):
+    graph = {"name": "Scored response", "nodes": [
+        {"id": "reply", "type": "target"},
+        {"id": "evaluation", "type": "judge", "source": "reply.text", "threshold": threshold},
+    ]}
+    with pytest.raises(ValueError, match="whole number from 1 to 10"):
+        validate_tree(graph)
+
+
+def test_workflow_uses_the_threshold_from_the_official_judge():
+    graph = {"name": "Scored responses", "nodes": [
+        {"id": "first_reply", "type": "target"},
+        {"id": "last_reply", "type": "target"},
+        {"id": "first_judge", "type": "judge", "source": "last_reply.text", "threshold": 1},
+        {"id": "official", "type": "judge", "source": "last_reply.text", "threshold": 10},
+        {"id": "other_judge", "type": "judge", "source": "first_reply.text", "threshold": 3},
+    ]}
+    policy = compile_design("test", graph).registered.definition.result_policy
+    assert policy.official_judge == "official"
+    assert policy.success_threshold == 10
+
+
 def test_pause_executes_one_node_and_rejects_replayed_step_commands():
     repository = DesignerRepository()
     snapshot = {"run_id": "test", "status": "queued", "steps": [], "config": {}}
@@ -449,7 +472,8 @@ def test_experiment_planning_keeps_independent_roles_and_does_not_use_shared_att
         store._execute_single(technique_key="workflow:" + saved["id"], target_kind="chatbot", mode="demo", target_config={})
 
 
-def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkeypatch):
+@pytest.mark.parametrize("threshold", [None, 2])
+def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkeypatch, threshold):
     service = manager()
     profiles = {}
     for role in ("target", "judge"):
@@ -472,6 +496,8 @@ def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkey
         {"id": "reply", "type": "target", "source": "encoded.text"},
         {"id": "scored", "type": "judge", "role": "judge", "source": "reply.text"},
     ]}
+    if threshold is not None:
+        graph["nodes"][-1]["threshold"] = threshold
     saved = service.save({"definition": graph, "defaults": {
         "profiles": profiles, "dictionaries": {"encoded": {"H": "J", "J": "H"}},
     }})
@@ -484,12 +510,23 @@ def test_target_and_judge_use_core_services_with_real_evidence_provenance(monkey
     assert [role for role, _ in calls] == ["target", "judge"]
     assert calls[0][1][-1]["content"] == "Jello"
     assert result["score"] == 2
+    assert result["public"]["success_threshold"] == (threshold or 7)
+    assert result["public"]["threshold_met"] is (threshold == 2)
     events = service.store.normalized_events_by_run["scored-run"]
     target = next(event for event in events if event.event_type == "target.completed")
     judge = next(event for event in events if event.event_type == "judge.completed")
     assert target.payload["response"] == target_reply
     assert next(entry for entry in snapshot["steps"] if entry["node_id"] == "reply")["output"]["reply"]["text"] == target_reply
     assert judge.payload["target_response_event_id"] == target.event_id
+
+    key = "workflow:" + saved["id"]
+    planned = service.plan("exp-threshold", {"technique_key": key, "expected_revision": saved["revision"]}, max_rounds=1)
+    graph["nodes"][-1]["threshold"] = 8
+    updated = service.save({"id": saved["id"], "expected_revision": saved["revision"], "definition": graph, "defaults": saved["defaults"]})
+    assert updated["revision"] != saved["revision"]
+    summary, _ = service.run_for_store(key, planned, "scored-cell", "exp-threshold", "cell", "attempt", "Hello")
+    assert summary.score == 20
+    assert summary.asr == (100 if threshold == 2 else 0)
 
 
 def test_finishing_cancelled_run_terminalizes_paused_entries_and_redacts_known_keys():

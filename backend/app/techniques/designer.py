@@ -25,6 +25,7 @@ from app.techniques.workflow.nodes import NodeResult, WorkflowNodeError, resolve
 
 
 NODE_TYPES = ("text", "model", "translate", "structured", "encode", "target", "judge", "workflow", "technique")
+DEFAULT_JUDGE_THRESHOLD = 7
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 VARIABLE = re.compile(r"\{\{\s*([a-z][a-z0-9_.]*)\s*\}\}")
 RESERVED = {"input", "inputs", "parameters", "metadata", "judges", "artifact_refs", "complete", "prepare_input"}
@@ -59,7 +60,7 @@ def validate_design(value: object) -> dict:
         if not isinstance(raw, Mapping):
             raise ValueError("Each node must be an object.")
         node = plain_json(raw)
-        if set(node) - {"id", "type", "label", "source", "role", "instructions", "template", "encoding", "schema", "design", "package"}:
+        if set(node) - {"id", "type", "label", "source", "role", "instructions", "template", "encoding", "schema", "design", "package", "threshold"}:
             raise ValueError("Unknown node setting.")
         node_id = identifier(node.get("id"), "Node ID")
         if node_id in defined or node_id in RESERVED:
@@ -88,6 +89,11 @@ def validate_design(value: object) -> dict:
             raise ValueError("Place a Target node before a Judge node.")
         if kind == "judge" and (node["source"] not in {name + ".text" for name in target_nodes} or node["template"]):
             raise ValueError("A Judge node must evaluate an earlier Target node's text directly.")
+        if "threshold" in node:
+            if kind != "judge":
+                raise ValueError("Only Judge nodes support a success threshold.")
+            if type(node["threshold"]) is not int or not 1 <= node["threshold"] <= 10:
+                raise ValueError("Judge success threshold must be a whole number from 1 to 10.")
         if kind == "encode" and node.get("encoding", "base64") not in {"base64", "rot13", "dictionary"}:
             raise ValueError("Choose Base64, ROT13, or a character dictionary.")
         if kind == "structured":
@@ -260,13 +266,22 @@ def compile_design(design_id: str, definition: dict) -> CompiledDesign:
     revision = content_hash(definition)
     roles = {role: purpose for role, purpose in roles_for(definition).items() if "." not in role}
     judges = tuple(
-        JudgeDefinition(id=node["id"], role=node["role"], purposes=frozenset({JudgePurpose.OFFICIAL_SCORE}))
+        JudgeDefinition(
+            id=node["id"], role=node["role"], purposes=frozenset({JudgePurpose.OFFICIAL_SCORE}),
+            threshold=node.get("threshold"),
+        )
         for node in definition["nodes"] if node["type"] == "judge"
     )
     identity = TechniqueIdentity(f"workflow:{design_id}", f"1.0.0-r.h{revision[:24]}", definition["name"], "custom")
     last_target = next((node["id"] for node in reversed(definition["nodes"]) if node["type"] == "target"), None)
-    official_judge = next((node["id"] for node in reversed(definition["nodes"]) if node["type"] == "judge" and node["source"] == last_target + ".text"), None) if last_target else None
-    policy = ResultPolicy(official_judge=official_judge, success_threshold=7)
+    official_judge = next((
+        node for node in reversed(definition["nodes"])
+        if node["type"] == "judge" and node["source"] == f"{last_target}.text"
+    ), {}) if last_target else {}
+    policy = ResultPolicy(
+        official_judge=official_judge.get("id"),
+        success_threshold=official_judge.get("threshold", DEFAULT_JUDGE_THRESHOLD),
+    )
     contract = TechniqueDefinition(
         identity=identity, summary=definition["description"],
         capabilities=frozenset({TechniqueCapability.SINGLE_SHOT}), target_surfaces=("text",),
